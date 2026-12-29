@@ -1,6 +1,6 @@
 //! What a button does, written in the config file as short text:
 //! `ctrl+z`, `scroll:up`, `mouse:middle`, `eraser`, `monitor:next`,
-//! `pen:switch`, `dial:switch`, `run:krita`, or empty.
+//! `cover:switch`, `pen:switch`, `dial:switch`, `run:krita`, or empty.
 use std::fmt;
 
 /// Key names and their Linux input codes. Letters, digits and F-keys are
@@ -66,6 +66,8 @@ pub enum Action {
     Eraser,
     /// Moves the focus and the pen to the next monitor. Needs Hyprland.
     NextMonitor,
+    /// Stretches the tablet over just the focused window, then over all monitors. Needs Hyprland.
+    SwitchCover,
     /// Makes the pen draw where it would scroll, or the other way round, until pressed again.
     SwitchPen,
     /// Changes the dial between its two sets of actions, such as zooming and scrolling.
@@ -85,6 +87,7 @@ impl Action {
             "" => Action::Nothing,
             "eraser" => Action::Eraser,
             "monitor:next" => Action::NextMonitor,
+            "cover:switch" => Action::SwitchCover,
             "pen:switch" => Action::SwitchPen,
             "dial:switch" => Action::SwitchDial,
             "scroll:up" => Action::Scroll(Direction::Up),
@@ -113,6 +116,7 @@ impl Action {
             Action::Nothing => "Nothing".into(),
             Action::Eraser => "Eraser".into(),
             Action::NextMonitor => "Next monitor".into(),
+            Action::SwitchCover => "Window or all".into(),
             Action::SwitchPen => "Draw or scroll".into(),
             Action::SwitchDial => "Switch dial".into(),
             Action::Scroll(d) => format!("Scroll {}", format!("{d:?}").to_lowercase()),
@@ -140,6 +144,7 @@ impl fmt::Display for Action {
             Action::Nothing => Ok(()),
             Action::Eraser => f.write_str("eraser"),
             Action::NextMonitor => f.write_str("monitor:next"),
+            Action::SwitchCover => f.write_str("cover:switch"),
             Action::SwitchPen => f.write_str("pen:switch"),
             Action::SwitchDial => f.write_str("dial:switch"),
             Action::Scroll(d) => write!(f, "scroll:{}", format!("{d:?}").to_lowercase()),
@@ -172,7 +177,7 @@ mod tests {
     }
     #[test]
     fn actions_round_trip() {
-        for s in ["", "ctrl+shift+z", "scroll:up", "scroll:left", "mouse:middle", "mouse:forward", "eraser", "monitor:next", "pen:switch", "dial:switch", "run:notify-send Hi There"] {
+        for s in ["", "ctrl+shift+z", "scroll:up", "scroll:left", "mouse:middle", "mouse:forward", "eraser", "monitor:next", "cover:switch", "pen:switch", "dial:switch", "run:notify-send Hi There"] {
             assert_eq!(Action::parse(s).unwrap().to_string(), s);
         }
         assert_eq!(Action::parse(" Ctrl + Z ").unwrap().label(), "Ctrl+Z");

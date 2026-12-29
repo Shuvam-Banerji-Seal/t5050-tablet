@@ -69,7 +69,7 @@ Draw your own curve with up to ten points, or start from a ready-made one. The d
 
 Use part of the tablet, match the screen's shape so circles stay round, or turn the tablet for left-handed use.
 
-Tie the pen to one monitor, or let it follow the focused one.\*
+Tie the pen to one monitor, or let it follow the focused one.\* A button can also stretch the whole tablet over just the focused window, then over all monitors.\*
 
 </td>
 <td><img src="docs/screenshots/area.png" alt="Choosing which part of the tablet to use"></td>

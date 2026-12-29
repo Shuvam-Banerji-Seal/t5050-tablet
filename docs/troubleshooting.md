@@ -20,6 +20,8 @@ systemctl --user status t5050
 
 **The pen draws or selects where you want to scroll.** Remove the app from that list. On desktops other than Hyprland the driver can't tell which app is in front, so choose "Everywhere" there, or give a button "Switch between drawing and scrolling".
 
+**The pen only reaches part of the screen, or all screens at once.** A button set to "Switch between window and all monitors" was pressed. Press it again, or switch monitor to go back to normal.
+
 **A button does nothing.** Watch the tablet's raw signals while you press it. If nothing appears, the tablet isn't sending anything.
 
 ```sh

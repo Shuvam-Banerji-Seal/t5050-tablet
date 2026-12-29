@@ -10,6 +10,7 @@ pub struct Virtual {
     pub failed: Option<io::Error>,
     /// Requests that need more than this tablet, for the driver to pick up.
     pub next_monitor: bool,
+    pub switch_cover: bool,
     pub switch_pen: bool,
 }
 impl Virtual {
@@ -31,6 +32,7 @@ impl Output for Virtual {
         }
     }
     fn next_monitor(&mut self) { self.next_monitor = true; }
+    fn switch_cover(&mut self) { self.switch_cover = true; }
     fn switch_pen(&mut self) { self.switch_pen = true; }
 }
 

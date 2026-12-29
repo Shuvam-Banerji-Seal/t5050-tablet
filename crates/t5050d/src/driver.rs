@@ -5,7 +5,7 @@ use std::{
     os::{fd::AsRawFd, unix::net::{UnixListener, UnixStream}},
     sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant},
 };
-use t5050_core::{config::{self, Config, TouchMode}, engine::Engine, ipc::{Command, Problem, Status}, protocol::Report};
+use t5050_core::{config::{self, Config, TouchMode}, engine::Engine, ipc::{Command, Cover, Problem, Status}, protocol::Report};
 
 /// The app gets at most this many live updates.
 const UPDATE_EVERY: Duration = Duration::from_millis(16);
@@ -40,7 +40,7 @@ pub fn run(stop: &AtomicBool, reload: &AtomicBool) -> io::Result<()> {
         }
         if d.tablet.is_some() && d.hyprland.due() {
             let output = d.engine.config().screen.output.clone();
-            d.hyprland.connect(&output);
+            d.hyprland.connect(&output, d.status.cover);
             d.update_pen();
         }
         d.broadcast();
@@ -114,11 +114,11 @@ impl Driver {
         let touch = &self.engine.config().touch;
         let usual = match (touch.mode, &self.hyprland.window) {
             (TouchMode::Always, _) => true,
-            (TouchMode::Auto, Some((class, title))) => !touch.draws_in(class, title),
+            (TouchMode::Auto, Some(w)) => !touch.draws_in(&w.class, &w.title),
             _ => false,
         };
         let finger = usual != self.switched;
-        let app = self.hyprland.window.as_ref().and_then(|(class, title)| self.engine.config().app_for(class, title));
+        let app = self.hyprland.window.as_ref().and_then(|w| self.engine.config().app_for(&w.class, &w.title));
         self.engine.set_app(app);
         if self.status.app != app { (self.status.app, self.dirty) = (app, true); }
         self.engine.set_mapping(self.hyprland.mapping());
@@ -156,10 +156,11 @@ impl Driver {
                     }
                     self.dirty = true;
                     if let Some(e) = t.out.failed.take() { return self.disconnect(Some(e)); }
-                    let (next, switch) = (std::mem::take(&mut t.out.next_monitor), std::mem::take(&mut t.out.switch_pen));
-                    if next { self.hyprland.next(); }
+                    let (next, cover, switch) = (std::mem::take(&mut t.out.next_monitor), std::mem::take(&mut t.out.switch_cover), std::mem::take(&mut t.out.switch_pen));
+                    if next { self.hyprland.next(); self.status.cover = Cover::Usual; }
+                    if cover { self.status.cover = self.hyprland.switch_cover(); }
                     if switch { self.switched = !self.switched; }
-                    if next || switch { return self.update_pen(); }
+                    if next || cover || switch { return self.update_pen(); }
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     if arrived { self.hyprland.look(); self.update_pen(); }

@@ -63,6 +63,7 @@ shortcuts = { dial_clockwise = "rightbrace", dial_counterclockwise = "leftbrace"
 | `mouse:left`, `mouse:right`, `mouse:middle`, `mouse:back`, `mouse:forward` | Clicks |
 | `eraser` | Turns the pen into an eraser while held (pen buttons only) |
 | `monitor:next` | Moves the focus and the pen to the next monitor (Hyprland) |
+| `cover:switch` | Stretches the tablet over just the focused window, then over all monitors, and back. `monitor:next` ends it. (Hyprland) |
 | `dial:switch` | Changes the dial to its other set of actions |
 | `pen:switch` | Makes the pen draw where it would scroll, and the other way round |
 | `run:command` | Runs a command |

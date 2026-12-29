@@ -208,6 +208,7 @@ impl Engine {
             Action::Mouse(b) if !pen_sends(on_pen, *b) => out.emit(Device::Mouse, &[(EV_KEY, mouse_code(*b), 1)]),
             Action::Run(cmd) => out.run(cmd),
             Action::NextMonitor => out.next_monitor(),
+            Action::SwitchCover => out.switch_cover(),
             Action::SwitchPen => out.switch_pen(),
             Action::SwitchDial => self.second_dial = !self.second_dial,
             Action::Mouse(_) | Action::Eraser | Action::Nothing => {}

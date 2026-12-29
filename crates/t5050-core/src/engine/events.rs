@@ -42,5 +42,6 @@ pub trait Output {
     fn emit(&mut self, device: Device, events: &[Event]);
     fn run(&mut self, command: &str);
     fn next_monitor(&mut self);
+    fn switch_cover(&mut self);
     fn switch_pen(&mut self);
 }

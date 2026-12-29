@@ -6,12 +6,12 @@ use std::{cell::RefCell, rc::Rc};
 use t5050_core::{action::{Action, Click, Direction, MODIFIERS, key_name}, config::Control};
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Same, Keys, Click, Scroll, Eraser, Monitor, SwitchDial, SwitchPen, Run, Nothing }
+enum Kind { Same, Keys, Click, Scroll, Eraser, Monitor, Cover, SwitchDial, SwitchPen, Run, Nothing }
 impl Kind {
     fn title(self) -> &'static str {
         match self {
             Kind::Keys => "Keyboard shortcut", Kind::Click => "Mouse click", Kind::Scroll => "Scroll",
-            Kind::Eraser => "Eraser while held", Kind::Monitor => "Switch monitor",
+            Kind::Eraser => "Eraser while held", Kind::Monitor => "Switch monitor", Kind::Cover => "Switch between window and all monitors",
             Kind::SwitchDial => "Switch the dial", Kind::SwitchPen => "Switch between drawing and scrolling", Kind::Same => "Same as everywhere",
             Kind::Run => "Run a command", Kind::Nothing => "Nothing",
         }
@@ -19,7 +19,7 @@ impl Kind {
     fn of(a: &Action) -> Kind {
         match a {
             Action::Keys(_) => Kind::Keys, Action::Mouse(_) => Kind::Click, Action::Scroll(_) => Kind::Scroll,
-            Action::Eraser => Kind::Eraser, Action::NextMonitor => Kind::Monitor, Action::SwitchDial => Kind::SwitchDial, Action::SwitchPen => Kind::SwitchPen,
+            Action::Eraser => Kind::Eraser, Action::NextMonitor => Kind::Monitor, Action::SwitchCover => Kind::Cover, Action::SwitchDial => Kind::SwitchDial, Action::SwitchPen => Kind::SwitchPen,
             Action::Run(_) => Kind::Run, Action::Nothing => Kind::Nothing,
         }
     }
@@ -36,9 +36,9 @@ pub fn build(app: &Rc<App>, control: Control, title: &str, description: &str) ->
     let on_pen = matches!(control, Control::PenNearTip | Control::PenFar);
     let turns = matches!(control, Control::DialClockwise | Control::DialCounter | Control::Dial2Clockwise | Control::Dial2Counter);
     let (now, own) = app.action(control);
-    let mut kinds = if on_pen { vec![Kind::Click, Kind::Eraser, Kind::Monitor, Kind::SwitchPen, Kind::Keys, Kind::Scroll, Kind::SwitchDial, Kind::Run, Kind::Nothing] }
+    let mut kinds = if on_pen { vec![Kind::Click, Kind::Eraser, Kind::Monitor, Kind::Cover, Kind::SwitchPen, Kind::Keys, Kind::Scroll, Kind::SwitchDial, Kind::Run, Kind::Nothing] }
         else if turns { vec![Kind::Keys, Kind::Scroll, Kind::Click, Kind::Run, Kind::Nothing] }
-        else { vec![Kind::Keys, Kind::Scroll, Kind::Click, Kind::Monitor, Kind::SwitchDial, Kind::SwitchPen, Kind::Run, Kind::Nothing] };
+        else { vec![Kind::Keys, Kind::Scroll, Kind::Click, Kind::Monitor, Kind::Cover, Kind::SwitchDial, Kind::SwitchPen, Kind::Run, Kind::Nothing] };
     if app.editing().is_some() { kinds.insert(0, Kind::Same); }
     let kinds: Rc<[Kind]> = kinds.into();
     let first = if app.editing().is_some() && !own { Kind::Same } else { Kind::of(&now) };
@@ -71,7 +71,8 @@ pub fn build(app: &Rc<App>, control: Control, title: &str, description: &str) ->
         scroll.set_visible(k == Kind::Scroll);
         run.set_visible(k == Kind::Run);
         kind.set_subtitle(match k {
-            Kind::Monitor if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() => "This needs Hyprland",
+            Kind::Monitor | Kind::Cover if !crate::apps::on_hyprland() => "This needs Hyprland",
+            Kind::Cover => "The whole tablet covers the focused window, then everything. Switching monitor ends it.",
             Kind::Monitor => "The focus and the pen move to the next screen",
             Kind::SwitchDial => "Between its two sets of actions, such as zooming and scrolling",
             Kind::SwitchPen => "Until you press it again",
@@ -92,6 +93,7 @@ pub fn build(app: &Rc<App>, control: Control, title: &str, description: &str) ->
             Kind::Eraser => Action::Eraser,
             Kind::Same => { refresh(); return app.set_action(control, None); }
             Kind::Monitor => Action::NextMonitor,
+            Kind::Cover => Action::SwitchCover,
             Kind::SwitchDial => Action::SwitchDial,
             Kind::SwitchPen => Action::SwitchPen,
             Kind::Run if cmd.is_empty() => Action::Nothing,

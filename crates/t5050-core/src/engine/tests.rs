@@ -9,6 +9,7 @@ impl Output for Log {
     fn emit(&mut self, d: Device, e: &[Event]) { self.events.extend(e.iter().map(|e| (d, *e))); }
     fn run(&mut self, c: &str) { self.ran.push(c.into()); }
     fn next_monitor(&mut self) { self.switched += 1; }
+    fn switch_cover(&mut self) {}
     fn switch_pen(&mut self) {}
 }
 impl Log {

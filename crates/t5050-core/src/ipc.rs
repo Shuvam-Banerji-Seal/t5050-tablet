@@ -14,6 +14,17 @@ pub enum Problem {
     Other,
 }
 
+/// How much of the desktop the pen reaches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cover {
+    /// What the settings say.
+    #[default]
+    Usual,
+    Window,
+    Everything,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Status {
@@ -31,6 +42,7 @@ pub struct Status {
     pub dial_total: i64,
     /// Whether the pen acts like a finger now, instead of drawing.
     pub finger: bool,
+    pub cover: Cover,
     /// Whether the dial is on its second set of actions.
     pub second_dial: bool,
     /// Which entry of the config's `apps` applies now.

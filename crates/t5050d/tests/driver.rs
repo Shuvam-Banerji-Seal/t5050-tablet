@@ -1,6 +1,6 @@
 //! Runs the real driver against a pipe that plays the tablet's part.
 use std::{fs, io::{BufRead, BufReader, Write}, os::unix::net::UnixStream, path::PathBuf, process::{Child, Command, Stdio}, thread::sleep, time::{Duration, Instant}};
-use t5050_core::ipc::Status;
+use t5050_core::ipc::{Cover, Status};
 
 struct Rig { dir: PathBuf, child: Child, tablet: fs::File, lines: BufReader<UnixStream>, stream: UnixStream }
 
@@ -44,13 +44,20 @@ impl Rig {
     }
     fn command(&mut self, json: &str) { writeln!(self.stream, "{json}").unwrap(); }
 }
+/// How the driver asks for the pen to cover an output.
+fn aim(output: &str) -> String {
+    format!("eval hl.device({{ name = \"t5050-pen\", output = \"{output}\", region_position = {{ 0, 0 }}, region_size = {{ 0, 0 }}, absolute_region_position = false }})")
+}
+fn aim_at(x: i32, y: i32, w: i32, h: i32) -> String {
+    format!("eval hl.device({{ name = \"t5050-pen\", output = \"\", region_position = {{ {x}, {y} }}, region_size = {{ {w}, {h} }}, absolute_region_position = true }})")
+}
 /// Stands in for hyprctl: answers questions from files, and notes and accepts everything else.
 fn fake_hyprctl(dir: &std::path::Path, monitors: &str, window: &str) {
     use std::os::unix::fs::PermissionsExt;
     let d = dir.display();
     fs::write(dir.join("monitors"), monitors).unwrap();
     fs::write(dir.join("window"), window).unwrap();
-    fs::write(dir.join("hyprctl"), format!("#!/bin/sh\nshift 2\ncase $1 in monitors) cat {d}/monitors;; activewindow) cat {d}/window;; getoption) echo '{{}}';; *) echo \"$*\" >> {d}/asked; echo ok;; esac\n")).unwrap();
+    fs::write(dir.join("hyprctl"), format!("#!/bin/sh\nshift 2\ncase $1 in monitors) cat {d}/monitors;; activewindow) cat {d}/window;; getoption) echo '{{}}';; notify) echo ok;; *) echo \"$*\" >> {d}/asked; echo ok;; esac\n")).unwrap();
     fs::set_permissions(dir.join("hyprctl"), fs::Permissions::from_mode(0o755)).unwrap();
 }
 impl Drop for Rig {
@@ -134,7 +141,7 @@ fn tells_hyprland_the_monitor_once_it_starts_and_after_reloads() {
         }
     };
     // One line only: a second would mean that the answer was not understood.
-    assert_eq!(asked(1), ["eval hl.device({ name = \"t5050-pen\", output = \"current\" })"]);
+    assert_eq!(asked(1), [aim("current")]);
     let (mut hyprland, _) = events.accept().unwrap();
     sleep(Duration::from_millis(100));
     assert_eq!(asked(1).len(), 1);
@@ -159,9 +166,60 @@ fn a_pen_button_moves_the_pen_to_the_next_monitor() {
         sleep(Duration::from_millis(120));
     }
     let asked = fs::read_to_string(r.dir.join("asked")).unwrap();
-    let map = |m: &str| format!("eval hl.device({{ name = \"t5050-pen\", output = \"{m}\" }})\n");
+    let map = |m: &str| aim(m) + "\n";
     let focus = |m: &str| format!("eval hl.dispatch(hl.dsp.focus({{ monitor = \"{m}\" }}))\n");
     assert_eq!(asked, [map("eDP-1"), focus("DP-1"), map("DP-1"), focus("eDP-1"), map("eDP-1")].concat());
+}
+#[test]
+fn a_button_switches_between_the_window_and_all_monitors() {
+    use std::os::unix::net::UnixListener;
+    let mut events = None;
+    let mut r = Rig::with("cover", "buttons = [\"cover:switch\", \"monitor:next\", \"\", \"\", \"\", \"\", \"\", \"\"]\n[screen]\noutput = \"focused\"\n", |dir| {
+        fs::create_dir_all(dir.join("hypr/sig")).unwrap();
+        events = Some(UnixListener::bind(dir.join("hypr/sig/.socket2.sock")).unwrap());
+        fake_hyprctl(dir, r#"[{"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,"focused":true}]"#, r#"{"class":"krita","title":"","at":[100,50],"size":[800,600]}"#);
+    });
+    r.until("ready", |s| s.problem.is_none());
+    let (mut hyprland, _) = events.as_ref().unwrap().accept().unwrap();
+    let mut seen = 0;
+    let mut next = |r: &Rig, n: usize| {
+        sleep(Duration::from_millis(150));
+        let all: Vec<String> = fs::read_to_string(r.dir.join("asked")).unwrap().lines().map(String::from).collect();
+        assert_eq!(all.len(), seen + n, "{all:?}");
+        let new = all[seen..].to_vec();
+        seen = all.len();
+        new
+    };
+    let press = |r: &mut Rig, b: u8| { r.report(&format!("04 00 00 00 {b:02x} 00 00 00")); r.report("04 00 00 00 00 00 00 00"); };
+    assert_eq!(next(&r, 1), [aim("current")]);
+    press(&mut r, 1);
+    r.until("the window", |s| s.cover == Cover::Window);
+    assert_eq!(next(&r, 1), [aim_at(100, 50, 800, 600)]);
+    // It follows the focus, and says nothing when nothing changed.
+    fs::write(r.dir.join("window"), r#"{"class":"zen","title":"","at":[0,0],"size":[640,480]}"#).unwrap();
+    hyprland.write_all(b"activewindow>>zen,x\n").unwrap();
+    assert_eq!(next(&r, 1), [aim_at(0, 0, 640, 480)]);
+    hyprland.write_all(b"activewindow>>zen,y\n").unwrap();
+    assert!(next(&r, 0).is_empty());
+    // A resize sends no event, so the pen's return has to notice it.
+    fs::write(r.dir.join("window"), r#"{"class":"zen","title":"","at":[0,0],"size":[700,480]}"#).unwrap();
+    r.report("01 10 01 18 68 11 00 00 00 00");
+    assert_eq!(next(&r, 1), [aim_at(0, 0, 700, 480)]);
+    // An empty workspace has no window to cover.
+    fs::write(r.dir.join("window"), "{}").unwrap();
+    hyprland.write_all(b"activewindow>>,\n").unwrap();
+    assert_eq!(next(&r, 1), [aim("current")]);
+    press(&mut r, 1);
+    r.until("everything", |s| s.cover == Cover::Everything);
+    assert_eq!(next(&r, 1), [aim("")]);
+    hyprland.write_all(b"activewindow>>kitty,z\n").unwrap();
+    assert!(next(&r, 0).is_empty());
+    // It survives a config reload, and moving to a monitor ends it.
+    hyprland.write_all(b"configreloaded>>\n").unwrap();
+    assert_eq!(next(&r, 1), [aim("")]);
+    press(&mut r, 2);
+    r.until("as usual", |s| s.cover == Cover::Usual);
+    assert_eq!(next(&r, 2)[1], aim("current"));
 }
 #[test]
 fn the_pen_draws_or_scrolls_depending_on_the_window() {

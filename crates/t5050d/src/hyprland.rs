@@ -2,7 +2,7 @@
 //! and which of them the pen covers.
 use serde_json::Value;
 use std::{env, ffi::OsString, fs, io::{ErrorKind, Read}, os::unix::net::UnixStream, path::PathBuf, process, time::{Duration, Instant}};
-use t5050_core::{config::is_monitor_name, engine::{Mapping, Rect}};
+use t5050_core::{config::is_monitor_name, engine::{Mapping, Rect}, ipc::Cover};
 
 /// `hyprctl` for one running Hyprland.
 struct Hyprctl(OsString);
@@ -23,9 +23,24 @@ impl Hyprctl {
     fn either(&self, lua: &str, older: [&str; 2]) -> bool {
         self.ask(&["eval", lua]).as_deref() == Some("ok") || self.ask(&older).as_deref() == Some("ok")
     }
-    fn map_pen(&self, target: &str) -> bool {
+    /// Tells Hyprland where the pen goes.
+    fn aim(&self, aim: &Aim) -> bool {
         let name = t5050_core::PEN_NAME.to_lowercase().replace(' ', "-");
-        self.either(&format!("hl.device({{ name = \"{name}\", output = \"{target}\" }})"), ["keyword", &format!("device[{name}]:output {target}")])
+        let (out, r) = (&aim.output, aim.region.unwrap_or(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }));
+        let absolute = aim.region.is_some();
+        let lua = format!("hl.device({{ name = \"{name}\", output = \"{out}\", region_position = {{ {}, {} }}, region_size = {{ {}, {} }}, absolute_region_position = {absolute} }})", r.x, r.y, r.w, r.h);
+        if self.ask(&["eval", &lua]).as_deref() == Some("ok") { return true; }
+        let older = [format!("output {out}"), format!("region_position {} {}", r.x, r.y), format!("region_size {} {}", r.w, r.h), format!("absolute_region_position {absolute}")]
+            .map(|v| format!("keyword device[{name}]:{v}")).join(" ; ");
+        self.ask(&["--batch", &older]).is_some_and(|a| !a.is_empty() && a.split_whitespace().all(|w| w == "ok"))
+    }
+    /// Shows a short message on the screen.
+    fn say(&self, text: &str) { self.ask(&["notify", "-1", "1500", "0", text]); }
+    fn window(&self) -> Window {
+        let w = self.json(&["activewindow", "-j"]);
+        let pair = |k: &str| Some((w[k][0].as_f64()?, w[k][1].as_f64()?));
+        let area = pair("at").zip(pair("size")).filter(|(_, (w, h))| *w >= 1.0 && *h >= 1.0).map(|((x, y), (w, h))| Rect { x, y, w, h });
+        Window { class: w["class"].as_str().unwrap_or_default().into(), title: w["title"].as_str().unwrap_or_default().into(), area }
     }
     fn monitors(&self) -> Vec<Monitor> {
         let all = self.json(&["monitors", "-j"]);
@@ -47,41 +62,84 @@ impl Monitor {
     }
 }
 
+/// The window in front.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Window { pub class: String, pub title: String, area: Option<Rect> }
+
+/// Where Hyprland puts the pen: on an output, or on a part of the desktop in pixels.
+#[derive(Clone, Debug, PartialEq)]
+struct Aim {
+    /// `current`, a monitor name, or nothing for all of them.
+    output: String,
+    region: Option<Rect>,
+}
+
 /// What the driver knows about a running Hyprland, kept up to date from its events.
 #[derive(Default)]
 pub struct Hyprland {
     pub events: Option<UnixStream>, partial: Vec<u8>, tried: Option<Instant>,
     monitors: Vec<Monitor>, looked: Option<Instant>,
-    /// Where the pen goes: `current`, a monitor name, or nothing for all of them.
-    pen: String,
-    /// Class and title of the window in front.
-    pub window: Option<(String, String)>,
+    /// The output from the settings, in the form that `Aim` uses.
+    usual: String,
+    cover: Cover,
+    aimed: Option<Aim>,
+    pub window: Option<Window>,
 }
 
 impl Hyprland {
     /// The driver usually starts before the desktop, so keep looking for it.
     pub fn due(&self) -> bool { self.events.is_none() && self.tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) }
 
-    pub fn connect(&mut self, output: &str) {
-        *self = Hyprland { tried: Some(Instant::now()), ..Hyprland::default() };
+    pub fn connect(&mut self, output: &str, cover: Cover) {
+        *self = Hyprland { tried: Some(Instant::now()), cover, ..Hyprland::default() };
         let Some((ctl, stream)) = Hyprctl::find() else { return };
-        self.pen = match output {
+        self.usual = match output {
             "all" => String::new(),
             "focused" => "current".into(),
             "desktop" | "" => ctl.json(&["getoption", "input:tablet:output", "-j"])["str"].as_str().filter(|o| !o.contains("EMPTY")).unwrap_or_default().into(),
             name => name.into(),
         };
-        if !matches!(output, "desktop" | "") && !ctl.map_pen(&self.pen) { eprintln!("Hyprland did not accept the monitor setting"); }
-        let w = ctl.json(&["activewindow", "-j"]);
-        self.window = Some((w["class"].as_str().unwrap_or_default().into(), w["title"].as_str().unwrap_or_default().into()));
+        // Without a choice in the settings, Hyprland's own config already has the pen where it belongs.
+        if matches!(output, "desktop" | "") { self.aimed = Some(Aim { output: self.usual.clone(), region: None }); }
+        self.window = Some(ctl.window());
         self.monitors = ctl.monitors();
         self.looked = Some(Instant::now());
+        self.aim(&ctl);
         if stream.set_nonblocking(true).is_ok() { self.events = Some(stream); }
+    }
+    /// Points the pen at what it should cover now, if that changed.
+    fn aim(&mut self, ctl: &Hyprctl) {
+        let whole = |output: &str| Aim { output: output.into(), region: None };
+        let aim = match (self.cover, self.window.as_ref().and_then(|w| w.area)) {
+            (Cover::Usual, _) => whole(&self.usual),
+            (Cover::Everything, _) => whole(""),
+            (Cover::Window, None) => whole("current"), // nothing is open here
+            (Cover::Window, area) => Aim { output: String::new(), region: area },
+        };
+        if self.aimed.as_ref() == Some(&aim) { return; }
+        if !ctl.aim(&aim) { eprintln!("Hyprland did not accept where the pen should go"); }
+        self.aimed = Some(aim);
+    }
+    /// Changes between the focused window and all monitors.
+    pub fn switch_cover(&mut self) -> Cover {
+        let Some((ctl, _)) = Hyprctl::find() else { eprintln!("covering a window needs Hyprland"); return self.cover };
+        self.cover = if self.cover == Cover::Window { Cover::Everything } else { Cover::Window };
+        self.window = Some(ctl.window());
+        self.monitors = ctl.monitors();
+        self.aim(&ctl);
+        ctl.say(if self.cover == Cover::Window { "Tablet covers this window" } else { "Tablet covers all monitors" });
+        self.cover
     }
     /// Monitors can change without an event, so look again now and then.
     pub fn look(&mut self) {
-        if self.events.is_none() || self.looked.is_some_and(|t| t.elapsed() < Duration::from_secs(5)) { return; }
-        if let Some((ctl, _)) = Hyprctl::find() { self.monitors = ctl.monitors(); }
+        if self.events.is_none() { return; }
+        let window = self.cover == Cover::Window;
+        let monitors = self.looked.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
+        if !window && !monitors { return; }
+        let Some((ctl, _)) = Hyprctl::find() else { return };
+        if window { self.window = Some(ctl.window()); self.aim(&ctl); }
+        if !monitors { return; }
+        self.monitors = ctl.monitors();
         self.looked = Some(Instant::now());
     }
     pub fn mapping(&self) -> Mapping {
@@ -93,27 +151,30 @@ impl Hyprland {
         let (w, h) = (right - left, bottom - top);
         let part = |a: Rect| Rect { x: (a.x - left) / w, y: (a.y - top) / h, w: a.w / w, h: a.h / h };
         let focused = self.monitors.iter().find(|m| m.focused).map_or(Rect::ALL, |m| part(m.area));
-        let pen = match self.pen.as_str() {
-            "" => Rect::ALL,
-            "current" => focused,
-            name => self.monitors.iter().find(|m| m.name == name).map_or(focused, |m| part(m.area)),
+        let pen = match &self.aimed {
+            Some(Aim { region: Some(area), .. }) => part(*area),
+            Some(Aim { output, .. }) if output == "current" => focused,
+            Some(Aim { output, .. }) if !output.is_empty() => self.monitors.iter().find(|m| m.name == *output).map_or(focused, |m| part(m.area)),
+            _ => Rect::ALL,
         };
         Mapping { pen, focused }
     }
 
-    /// Focuses the monitor after the one the pen is on, and takes the pen along.
+    /// Focuses the monitor after the one the pen is on, and takes the pen along. The pen covers a whole monitor again.
     pub fn next(&mut self) {
         let Some((ctl, _)) = Hyprctl::find() else { return eprintln!("switching monitors needs Hyprland") };
         self.monitors = ctl.monitors();
-        let own = !matches!(self.pen.as_str(), "" | "current");
-        let now = self.monitors.iter().position(|m| if own { m.name == self.pen } else { m.focused }).unwrap_or(0);
+        let own = !matches!(self.usual.as_str(), "" | "current");
+        let now = self.monitors.iter().position(|m| if own { m.name == self.usual } else { m.focused }).unwrap_or(0);
         let Some(next) = self.monitors.get((now + 1) % self.monitors.len().max(1)).map(|m| m.name.clone()) else { return };
         if !ctl.either(&format!("hl.dispatch(hl.dsp.focus({{ monitor = \"{next}\" }}))"), ["dispatch", &format!("focusmonitor {next}")]) {
             return eprintln!("Hyprland did not switch to {next}");
         }
         for m in &mut self.monitors { m.focused = m.name == next; }
         // A pen that follows the focus is there already.
-        if own && ctl.map_pen(&next) { self.pen = next; }
+        if own { self.usual = next; }
+        self.cover = Cover::Usual;
+        self.aim(&ctl);
     }
 
     /// Takes in new events. True means that the config was reloaded, which forgets the pen's monitor.
@@ -122,21 +183,28 @@ impl Hyprland {
         match self.events.as_mut().map(|s| s.read(&mut buf)) {
             Some(Ok(n)) if n > 0 => self.partial.extend(&buf[..n]),
             Some(Err(e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
-            _ => { *self = Hyprland { tried: Some(Instant::now()), ..Hyprland::default() }; }
+            _ => { *self = Hyprland { tried: Some(Instant::now()), cover: self.cover, ..Hyprland::default() }; }
         }
-        let mut reloaded = false;
+        let (mut reloaded, mut moved) = (false, false);
         while let Some(end) = self.partial.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = self.partial.drain(..=end).collect();
             let line = String::from_utf8_lossy(&line);
             let Some((event, data)) = line.trim_end().split_once(">>") else { continue };
             match event {
                 "configreloaded" => reloaded = true,
-                "activewindow" => { let (class, title) = data.split_once(',').unwrap_or((data, "")); self.window = Some((class.into(), title.into())); }
+                "activewindow" => {
+                    let (class, title) = data.split_once(',').unwrap_or((data, ""));
+                    let area = self.window.take().and_then(|w| w.area);
+                    self.window = Some(Window { class: class.into(), title: title.into(), area });
+                    moved = true;
+                }
+                "openwindow" | "closewindow" | "movewindow" | "fullscreen" | "changefloatingmode" | "workspace" => moved = true,
                 "focusedmon" => { let name = data.split(',').next().unwrap_or_default(); for m in &mut self.monitors { m.focused = m.name == name; } }
                 "monitoradded" | "monitorremoved" => { self.looked = None; self.look(); }
                 _ => {}
             }
         }
+        if moved && self.cover == Cover::Window { self.look(); }
         reloaded
     }
 }

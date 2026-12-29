@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 (2026-12-29)
 
+- A button can switch the tablet between covering just the focused window and covering all monitors. In window mode it follows the window you focus, move or resize. (Hyprland)
 - The app is easier to find in app menus and has a listing for software centres.
 - Guides for the settings file, troubleshooting and how the driver works.
 
