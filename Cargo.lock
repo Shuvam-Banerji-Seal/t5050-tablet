@@ -612,15 +612,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "t5050-core"
+version = "1.1.0"
+dependencies = [
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "t5050-tablet"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "gtk4",
  "libadwaita",
- "libc",
- "serde",
  "serde_json",
- "toml",
+ "t5050-core",
+]
+
+[[package]]
+name = "t5050d"
+version = "1.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "t5050-core",
 ]
 
 [[package]]

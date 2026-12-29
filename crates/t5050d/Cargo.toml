@@ -1,0 +1,13 @@
+[package]
+name = "t5050d"
+description = "Driver service for the Cyberwolf T5050 graphics tablet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+t5050-core.workspace = true
+serde_json.workspace = true
+libc = "0.2.192"

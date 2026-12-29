@@ -10,7 +10,7 @@ shoot() {
   mkdir -p "$box/cfg/t5050" "$box/run"; chmod 700 "$box/run"; mkfifo "$box/tablet"; exec 9<>"$box/tablet"
   [ -z "${CONFIG:-}" ] || cp "$CONFIG" "$box/cfg/t5050/config.toml"
   export XDG_CONFIG_HOME=$box/cfg XDG_STATE_HOME=$box XDG_RUNTIME_DIR=$box/run T5050_DEVICE=$box/tablet T5050_DRY_RUN=1
-  Xvfb ":$display" -screen 0 1040x700x24 -nolisten tcp >/dev/null 2>&1 & x=$!
+  Xvfb ":$display" -screen 0 1040x860x24 -nolisten tcp >/dev/null 2>&1 & x=$!
   "$bin/t5050d" >/dev/null 2>&1 & d=$!
   sleep 0.6
   env -u WAYLAND_DISPLAY DISPLAY=":$display" GDK_BACKEND=x11 GSK_RENDERER=cairo GTK_A11Y=none GDK_DEBUG=no-portals ADW_DISABLE_PORTAL=1 GIO_USE_VFS=local ADW_DEBUG_COLOR_SCHEME="prefer-$theme" T5050_PAGE="$page" \

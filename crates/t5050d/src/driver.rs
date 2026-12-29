@@ -1,0 +1,243 @@
+//! The service itself: reads the tablet, serves the settings app, and keeps going.
+use crate::{hyprland::Hyprland, poll, tablet::{Tablet, Virtual, connect}};
+use std::{
+    fs, io::{self, ErrorKind, Read, Write},
+    os::{fd::AsRawFd, unix::net::{UnixListener, UnixStream}},
+    sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant},
+};
+use t5050_core::{config::{self, Config, TouchMode}, engine::Engine, ipc::{Command, Problem, Status}, protocol::Report};
+
+/// The app gets at most this many live updates.
+const UPDATE_EVERY: Duration = Duration::from_millis(16);
+
+/// Runs until `stop` is set. Settings are read again whenever `reload` is.
+pub fn run(stop: &AtomicBool, reload: &AtomicBool) -> io::Result<()> {
+    let socket = config::socket_path();
+    if UnixStream::connect(&socket).is_ok() {
+        return Err(io::Error::new(ErrorKind::AddrInUse, "the driver is already running"));
+    }
+    let _ = fs::remove_file(&socket);
+    let listener = UnixListener::bind(&socket)?;
+    listener.set_nonblocking(true)?;
+
+    let (settings, config_error) = match Config::load(&config::config_path()) {
+        Ok(c) => (c, None),
+        Err(e) => { eprintln!("using default settings: {e}"); (Config::default(), Some(e)) }
+    };
+    let presses = fs::read_to_string(config::presses_path()).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).collect();
+    let engine = Engine::new(settings, presses);
+    let mut d = Driver {
+        status: Status { version: env!("CARGO_PKG_VERSION").into(), config_error, hardest: engine.hardest(), strokes: engine.strokes().len(), ..Status::default() },
+        engine, tablet: None, hyprland: Hyprland::default(), clients: vec![], dirty: false, sent: Instant::now(), announced: false, saved: 0, switched: false,
+    };
+    let mut tried: Option<Instant> = None;
+
+    while !stop.load(Ordering::Relaxed) {
+        if reload.swap(false, Ordering::Relaxed) { d.reload(); }
+        if d.tablet.is_none() && tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            d.try_connect();
+            tried = Some(Instant::now());
+        }
+        if d.tablet.is_some() && d.hyprland.due() {
+            let output = d.engine.config().screen.output.clone();
+            d.hyprland.connect(&output);
+            d.update_pen();
+        }
+        d.broadcast();
+        let mut fds = vec![listener.as_raw_fd(), d.tablet.as_ref().map_or(-1, |t| t.raw.as_raw_fd()), d.hyprland.events.as_ref().map_or(-1, |s| s.as_raw_fd())];
+        fds.extend(d.clients.iter().map(|c| c.stream.as_raw_fd()));
+        let ready = poll(&fds, if d.dirty && !d.clients.is_empty() { UPDATE_EVERY } else { Duration::from_secs(1) });
+        if ready[1] { d.read_tablet(); }
+        if ready[2] {
+            if d.hyprland.read() { d.hyprland = Hyprland::default(); }
+            d.update_pen();
+        }
+        for i in 0..d.clients.len() { if ready[3 + i] { d.read_client(i); } }
+        d.drop_gone_clients();
+        if ready[0] && let Ok((stream, _)) = listener.accept() && stream.set_nonblocking(true).is_ok() {
+            d.clients.push(Client { stream, buf: vec![], pauses: false, gone: false });
+            d.tell(d.clients.len() - 1);
+        }
+    }
+    if let Some(mut t) = d.tablet.take() { d.engine.release_all(&mut t.out); }
+    let _ = fs::remove_file(socket);
+    Ok(())
+}
+
+/// The settings app, connected over the socket.
+struct Client { stream: UnixStream, buf: Vec<u8>, pauses: bool, gone: bool }
+
+/// Everything the service keeps track of.
+struct Driver {
+    engine: Engine, tablet: Option<Tablet>, hyprland: Hyprland, status: Status,
+    clients: Vec<Client>, dirty: bool, sent: Instant, announced: bool,
+    /// `Engine::lessons` when the learned presses were last saved.
+    saved: u32,
+    /// Set by a button that makes the pen do the opposite of what it would.
+    switched: bool,
+}
+
+impl Driver {
+    fn problem(&mut self, problem: Option<Problem>, detail: String) {
+        if self.announced && (self.status.problem, &self.status.detail) == (problem, &detail) { return; }
+        self.announced = true;
+        match problem {
+            None => println!("tablet ready"),
+            Some(Problem::NotPluggedIn) => println!("waiting for the tablet"),
+            Some(p) => eprintln!("{p:?}: {detail}"),
+        }
+        (self.status.problem, self.status.detail) = (problem, detail);
+        self.dirty = true;
+    }
+    fn try_connect(&mut self) {
+        match connect(self.engine.config().device.allow_unknown_firmware) {
+            Ok(t) => {
+                self.tablet = Some(t);
+                self.problem(None, String::new());
+                self.hyprland = Hyprland::default(); // a new pen needs mapping again
+            }
+            Err((p, d)) => self.problem(Some(p), d),
+        }
+    }
+    fn disconnect(&mut self, why: Option<io::Error>) {
+        if let Some(mut t) = self.tablet.take() { self.engine.release_all(&mut t.out); }
+        self.status.pen = Default::default();
+        self.status.pad = Default::default();
+        self.status.pressure_out = 0;
+        match why {
+            Some(e) if !matches!(e.raw_os_error(), Some(libc::EIO | libc::ENODEV)) => self.problem(Some(Problem::Other), e.to_string()),
+            _ => self.problem(Some(Problem::NotPluggedIn), String::new()),
+        }
+    }
+    /// Decides whether the pen draws or acts like a finger, and where it lands.
+    fn update_pen(&mut self) {
+        let touch = &self.engine.config().touch;
+        let usual = match (touch.mode, &self.hyprland.window) {
+            (TouchMode::Always, _) => true,
+            (TouchMode::Auto, Some((class, title))) => !touch.draws_in(class, title),
+            _ => false,
+        };
+        let finger = usual != self.switched;
+        let app = self.hyprland.window.as_ref().and_then(|(class, title)| self.engine.config().app_for(class, title));
+        self.engine.set_app(app);
+        if self.status.app != app { (self.status.app, self.dirty) = (app, true); }
+        self.engine.set_mapping(self.hyprland.mapping());
+        self.with_output(|e, o| e.set_finger(finger, o));
+    }
+    fn read_tablet(&mut self) {
+        let Some(t) = &mut self.tablet else { return };
+        let mut buf = [0; 64];
+        let mut arrived = false;
+        loop {
+            match t.raw.read(&mut buf) {
+                Ok(0) => return self.disconnect(None),
+                Ok(n) => {
+                    match t.decoder.decode(&buf[..n]) {
+                        Some(Report::Pen(p)) => {
+                            let left = self.status.pen.near && !p.near;
+                            if p.near && !self.status.pen.near { arrived = true; }
+                            self.engine.pen(p, Instant::now(), &mut t.out);
+                            self.status.finger = self.engine.is_finger();
+                            self.status.pen = p;
+                            self.status.pressure_out = self.engine.pressure_out;
+                            if left && self.engine.lessons() != self.saved {
+                                self.saved = self.engine.lessons();
+                                save_presses(self.engine.strokes());
+                            }
+                            (self.status.hardest, self.status.strokes) = (self.engine.hardest(), self.engine.strokes().len());
+                        }
+                        Some(Report::Pad(p)) => {
+                            self.engine.pad(p, &mut t.out);
+                            self.status.dial_total += i64::from(p.dial);
+                            self.status.second_dial = self.engine.second_dial;
+                            self.status.pad = p;
+                        }
+                        None => continue,
+                    }
+                    self.dirty = true;
+                    if let Some(e) = t.out.failed.take() { return self.disconnect(Some(e)); }
+                    let (next, switch) = (std::mem::take(&mut t.out.next_monitor), std::mem::take(&mut t.out.switch_pen));
+                    if next { self.hyprland.next(); }
+                    if switch { self.switched = !self.switched; }
+                    if next || switch { return self.update_pen(); }
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    if arrived { self.hyprland.look(); self.update_pen(); }
+                    return;
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return self.disconnect(Some(e)),
+            }
+        }
+    }
+    fn with_output(&mut self, f: impl FnOnce(&mut Engine, &mut Virtual)) {
+        let mut nowhere = Virtual::default();
+        f(&mut self.engine, self.tablet.as_mut().map_or(&mut nowhere, |t| &mut t.out));
+    }
+    fn reload(&mut self) {
+        match Config::load(&config::config_path()) {
+            Ok(c) => {
+                println!("settings loaded");
+                self.status.config_error = None;
+                let moved = c.screen.output != self.engine.config().screen.output;
+                self.with_output(|e, o| e.set_config(c, o));
+                if moved { self.hyprland = Hyprland::default(); }
+                self.update_pen();
+            }
+            Err(e) => { eprintln!("keeping the previous settings: {e}"); self.status.config_error = Some(e); }
+        }
+        self.dirty = true;
+    }
+    fn read_client(&mut self, i: usize) {
+        let c = &mut self.clients[i];
+        let mut buf = [0; 1024];
+        match c.stream.read(&mut buf) {
+            Ok(n) if n > 0 && c.buf.len() < 4096 => c.buf.extend(&buf[..n]),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => return,
+            _ => c.gone = true,
+        }
+        while let Some(end) = self.clients[i].buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.clients[i].buf.drain(..=end).collect();
+            match serde_json::from_slice(&line) {
+                Ok(Command::Reload) => self.reload(),
+                Ok(Command::ForgetPresses) => {
+                    self.engine.forget_presses();
+                    self.saved = 0;
+                    save_presses(&[]);
+                    (self.status.hardest, self.status.strokes) = (self.engine.hardest(), 0);
+                    self.dirty = true;
+                }
+                Ok(Command::Pause) => self.clients[i].pauses = true,
+                Ok(Command::Resume) => self.clients[i].pauses = false,
+                Err(_) => self.clients[i].gone = true,
+            }
+        }
+    }
+    fn drop_gone_clients(&mut self) {
+        self.clients.retain(|c| !c.gone);
+        let paused = self.clients.iter().any(|c| c.pauses);
+        self.with_output(|e, o| e.set_paused(paused, o));
+    }
+    fn broadcast(&mut self) {
+        if !self.dirty || self.sent.elapsed() < UPDATE_EVERY { return; }
+        (self.dirty, self.sent) = (false, Instant::now());
+        for i in 0..self.clients.len() { self.tell(i); }
+    }
+    fn tell(&mut self, i: usize) {
+        let Ok(mut line) = serde_json::to_vec(&self.status) else { return };
+        line.push(b'\n');
+        let c = &mut self.clients[i];
+        match c.stream.write(&line) {
+            Ok(n) if n == line.len() => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock => self.dirty = true,
+            _ => c.gone = true,
+        }
+    }
+}
+
+fn save_presses(strokes: &[i32]) {
+    let path = config::presses_path();
+    let text = strokes.iter().map(i32::to_string).collect::<Vec<_>>().join("\n");
+    let saved = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&path, text));
+    if let Err(e) = saved { eprintln!("{}: {e}", path.display()); }
+}

@@ -1,0 +1,12 @@
+[package]
+name = "t5050-core"
+description = "Report format, settings and input logic for the Cyberwolf T5050 graphics tablet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+toml = "1.2.3"

@@ -2,6 +2,8 @@
 # Lets the user logged in at this computer read the tablet and create the
 # corrected virtual pen. Nobody else gets access.
 ACTION=="remove", GOTO="t5050_end"
+# The USB device itself, to switch the tablet to its full surface.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0ed1", ATTR{idProduct}=="7821", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0ed1", ATTRS{idProduct}=="7821", TAG+="uaccess"
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="0ed1", ATTRS{idProduct}=="7821", TAG+="uaccess"
 SUBSYSTEM=="misc", KERNEL=="uinput", OPTIONS+="static_node=uinput", TAG+="uaccess"
