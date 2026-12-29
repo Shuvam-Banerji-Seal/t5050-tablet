@@ -1,0 +1,8 @@
+# Cyberwolf T5050 graphics tablet (USB 0ed1:7821).
+# Lets the user logged in at this computer read the tablet and create the
+# corrected virtual pen. Nobody else gets access.
+ACTION=="remove", GOTO="t5050_end"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="0ed1", ATTRS{idProduct}=="7821", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="0ed1", ATTRS{idProduct}=="7821", TAG+="uaccess"
+SUBSYSTEM=="misc", KERNEL=="uinput", OPTIONS+="static_node=uinput", TAG+="uaccess"
+LABEL="t5050_end"

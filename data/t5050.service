@@ -1,0 +1,16 @@
+[Unit]
+Description=Driver for the Cyberwolf T5050 graphics tablet
+Documentation=https://github.com/Shuvam-Banerji-Seal/t5050-tablet
+
+[Service]
+ExecStart=@bindir@/t5050d
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+# 3 means that another copy is already running.
+RestartPreventExitStatus=3
+# Programs opened from a tablet button outlive a driver restart.
+KillMode=process
+
+[Install]
+WantedBy=default.target

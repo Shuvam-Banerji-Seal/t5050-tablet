@@ -1,0 +1,9 @@
+post_install() {
+  udevadm control --reload
+  udevadm trigger --action=add --subsystem-match=hidraw --subsystem-match=input --subsystem-match=misc
+  echo "Start the driver with: systemctl --user enable --now t5050"
+}
+post_upgrade() {
+  udevadm control --reload
+  echo "Restart the driver with: systemctl --user restart t5050"
+}

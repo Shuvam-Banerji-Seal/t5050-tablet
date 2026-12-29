@@ -1,0 +1,29 @@
+# Maintainer: Shuvam Banerji Seal
+pkgname=t5050-tablet
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Unofficial driver and settings app for the Cyberwolf T5050 graphics tablet"
+arch=(x86_64)
+url="https://github.com/Shuvam-Banerji-Seal/t5050-tablet"
+license=(MIT)
+depends=(gcc-libs glibc gtk4 libadwaita)
+makedepends=(cargo)
+optdepends=('polkit: allow tablet access from the app')
+options=(!debug !lto)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+install=$pkgname.install
+
+build() {
+  cd "$pkgname-$pkgver"
+  cargo build --release --locked
+}
+check() {
+  cd "$pkgname-$pkgver"
+  cargo test --release --locked
+}
+package() {
+  cd "$pkgname-$pkgver"
+  packaging/stage.sh "$pkgdir"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
