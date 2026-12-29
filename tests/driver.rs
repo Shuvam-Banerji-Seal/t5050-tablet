@@ -5,16 +5,19 @@ use t5050::ipc::Status;
 struct Rig { dir: PathBuf, child: Child, tablet: fs::File, lines: BufReader<UnixStream>, stream: UnixStream }
 
 impl Rig {
-    fn new(name: &str, config: &str) -> Rig {
+    fn new(name: &str, config: &str) -> Rig { Rig::with(name, config, |_| {}) }
+    fn with(name: &str, config: &str, prepare: impl FnOnce(&std::path::Path)) -> Rig {
         let dir = std::env::temp_dir().join(format!("t5050-{}-{name}", std::process::id()));
         fs::create_dir_all(dir.join("t5050")).unwrap();
         fs::write(dir.join("t5050/config.toml"), config).unwrap();
+        prepare(&dir);
+        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
         let fifo = dir.join("tablet");
         assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
         // Read and write, so that opening does not wait for the driver.
         let tablet = fs::OpenOptions::new().read(true).write(true).open(&fifo).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_t5050d"))
-            .env("T5050_DEVICE", &fifo).env("T5050_DRY_RUN", "1").env("XDG_RUNTIME_DIR", &dir).env("XDG_CONFIG_HOME", &dir).env("XDG_STATE_HOME", &dir)
+            .env("T5050_DEVICE", &fifo).env("T5050_DRY_RUN", "1").env("PATH", path).env("XDG_RUNTIME_DIR", &dir).env("XDG_CONFIG_HOME", &dir).env("XDG_STATE_HOME", &dir)
             .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let start = Instant::now();
         let stream = loop {
@@ -100,6 +103,35 @@ fn runs_commands_unless_paused() {
     sleep(Duration::from_millis(60));
     press(&mut r);
     assert_eq!(fs::read_to_string(&mark).unwrap(), "x\n");
+}
+#[test]
+fn tells_hyprland_the_monitor_once_it_starts_and_after_reloads() {
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    let mut r = Rig::with("hypr", "[screen]\noutput = \"focused\"\n", |dir| {
+        // Stands in for hyprctl: notes its arguments and accepts them.
+        fs::write(dir.join("hyprctl"), format!("#!/bin/sh\necho \"$*\" >> {}/asked\necho ok\n", dir.display())).unwrap();
+        fs::set_permissions(dir.join("hyprctl"), fs::Permissions::from_mode(0o755)).unwrap();
+    });
+    r.until("ready", |s| s.problem.is_none());
+    sleep(Duration::from_millis(100));
+    fs::create_dir_all(r.dir.join("hypr/sig")).unwrap();
+    let events = UnixListener::bind(r.dir.join("hypr/sig/.socket2.sock")).unwrap();
+    let asked = |n: usize| {
+        let start = Instant::now();
+        loop {
+            let lines: Vec<String> = fs::read_to_string(r.dir.join("asked")).unwrap_or_default().lines().map(String::from).collect();
+            if lines.len() >= n { return lines; }
+            assert!(start.elapsed() < Duration::from_secs(3), "asked {lines:?}");
+            sleep(Duration::from_millis(10));
+        }
+    };
+    // One line only: a second would mean that the answer was not understood.
+    assert_eq!(asked(1), ["--instance sig eval hl.device({ name = \"t5050-pen\", output = \"current\" })"]);
+    let (mut hyprland, _) = events.accept().unwrap();
+    sleep(Duration::from_millis(100));
+    assert_eq!(asked(1).len(), 1);
+    hyprland.write_all(b"workspace>>2\nconfigreloaded>>\n").unwrap();
+    assert_eq!(asked(2).len(), 2);
 }
 #[test]
 fn a_second_copy_refuses_to_start() {

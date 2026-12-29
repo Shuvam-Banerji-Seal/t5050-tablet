@@ -48,8 +48,11 @@ impl Output for Virtual {
         if let Err(e) = d[device as usize].send(events) { self.failed = Some(e); }
     }
     fn run(&mut self, command: &str) {
-        let r = process::Command::new("sh").args(["-c", command]).stdin(Stdio::null()).spawn();
-        if let Err(e) = r { eprintln!("could not run “{command}”: {e}"); }
+        match process::Command::new("sh").args(["-c", command]).stdin(Stdio::null()).spawn() {
+            // Wait for it elsewhere, so that it doesn't linger as a zombie.
+            Ok(mut child) => { std::thread::spawn(move || child.wait()); }
+            Err(e) => eprintln!("could not run “{command}”: {e}"),
+        }
     }
 }
 
@@ -106,14 +109,16 @@ fn connect(allow_unknown: bool) -> Result<Tablet, (Problem, String)> {
 
 /// Hyprland maps tablets per device at runtime, and forgets it on every config reload.
 #[derive(Default)]
-struct Hyprland { events: Option<UnixStream> }
+struct Hyprland { events: Option<UnixStream>, tried: Option<Instant> }
 impl Hyprland {
+    /// The driver usually starts before the desktop, so keep looking for it.
+    fn due(&self) -> bool { self.events.is_none() && self.tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) }
     fn apply(&mut self, output: &str) {
         self.events = None;
+        self.tried = Some(Instant::now());
         let target = match output { "desktop" | "" => return, "all" => "", "focused" => "current", name => name };
         if !target.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c)) {
-            eprintln!("screen.output: “{output}” is not a monitor name");
-            return;
+            return; // said so when the settings were loaded
         }
         // Newest instance first: old ones leave their directories behind.
         let base = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join("hypr");
@@ -165,8 +170,7 @@ impl Driver {
             Ok(t) => {
                 self.tablet = Some(t);
                 self.problem(None, String::new());
-                let output = self.engine.config().screen.output.clone();
-                self.hyprland.apply(&output);
+                self.hyprland = Hyprland::default(); // a new pen needs mapping again
             }
             Err((p, d)) => self.problem(Some(p), d),
         }
@@ -295,8 +299,6 @@ fn run() -> io::Result<()> {
         // SAFETY: the handler only stores to an atomic.
         unsafe { libc::signal(sig, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t) };
     }
-    // SAFETY: ignoring SIGCHLD makes the kernel reap finished commands.
-    unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
 
     let socket = config::socket_path();
     if UnixStream::connect(&socket).is_ok() {
@@ -324,6 +326,10 @@ fn run() -> io::Result<()> {
         if d.tablet.is_none() && tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             d.try_connect();
             tried = Some(Instant::now());
+        }
+        if d.tablet.is_some() && d.hyprland.due() {
+            let output = d.engine.config().screen.output.clone();
+            d.hyprland.apply(&output);
         }
         d.broadcast();
         let mut fds = vec![listener.as_raw_fd(), d.tablet.as_ref().map_or(-1, |t| t.raw.as_raw_fd()), d.hyprland.events.as_ref().map_or(-1, |s| s.as_raw_fd())];

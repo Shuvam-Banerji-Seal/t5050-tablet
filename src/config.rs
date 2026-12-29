@@ -138,6 +138,9 @@ impl Config {
         for control in Control::PAD.into_iter().chain([Control::PenNearTip, Control::PenFar]) {
             Action::parse(c.text(control)).map_err(|e| format!("{}: {e}", control.title()))?;
         }
+        if !c.screen.output.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c)) {
+            return Err(format!("screen output: “{}” is not a monitor name", c.screen.output));
+        }
         Ok(c)
     }
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -202,6 +205,8 @@ mod tests {
         let p = tmp("bad");
         fs::write(&p, "[dial]\npress = \"ctrl+wat\"\n").unwrap();
         assert!(Config::load(&p).unwrap_err().contains("wat"));
+        fs::write(&p, "[screen]\noutput = \"DP-1\\\" })\"\n").unwrap();
+        assert!(Config::load(&p).unwrap_err().contains("monitor"));
         fs::write(&p, "[area]\nwidth = 9000\nx = 50\nrotation = 45\n[pressure]\nlightest = -5\nhardest = 0\nsoftness = nan\n").unwrap();
         let c = Config::load(&p).unwrap();
         assert_eq!((c.area.width, c.area.x, c.area.rotation), (WIDTH_MM, 0.0, 0));
