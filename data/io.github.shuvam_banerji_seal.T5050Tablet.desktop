@@ -1,10 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=T5050 Tablet
+GenericName=Graphics Tablet Settings
 Comment=Set up the buttons, pen and pressure of a Cyberwolf T5050 graphics tablet
 Exec=t5050-tablet
 Icon=io.github.shuvam_banerji_seal.T5050Tablet
 Terminal=false
 Categories=Settings;HardwareSettings;GTK;
-Keywords=pen;stylus;drawing;cyberwolf;pressure;
+Keywords=graphics tablet;drawing tablet;pen tablet;pen;stylus;cyberwolf;pressure;dial;driver;
 StartupNotify=true

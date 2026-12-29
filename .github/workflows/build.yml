@@ -15,9 +15,10 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev appstream desktop-file-utils
           rustup toolchain install stable --profile minimal --component clippy
           rustup default stable
+      - run: desktop-file-validate data/*.desktop && appstreamcli validate --no-net data/*.metainfo.xml
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --release --locked

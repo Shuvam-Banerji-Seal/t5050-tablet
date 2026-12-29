@@ -1,0 +1,35 @@
+name: Something doesn't work
+description: Report a problem with the driver or the app
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribution and desktop
+      placeholder: Arch Linux, Hyprland 0.57
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `t5050d --version` prints
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Driver log
+      description: What `journalctl --user -u t5050 -n 50` prints
+      render: text
+  - type: textarea
+    id: reports
+    attributes:
+      label: Raw signals
+      description: If a button or the pen misbehaves, run `t5050d --dump`, press it a few times, and paste what appears.
+      render: text

@@ -19,7 +19,7 @@ rule=/etc/udev/rules.d/70-t5050-tablet.rules
 if [ "$remove" ]; then
   systemctl --user disable --now t5050.service 2>/dev/null || true
   $as rm -f "$prefix/bin/t5050d" "$prefix/bin/t5050-tablet" "$units/t5050.service" \
-    "$prefix/share/applications/$id.desktop" "$prefix/share/icons/hicolor/scalable/apps/$id.svg"
+    "$prefix/share/applications/$id.desktop" "$prefix/share/icons/hicolor/scalable/apps/$id.svg" "$prefix/share/metainfo/$id.metainfo.xml"
   if [ "$udev" ] && [ -e "$rule" ]; then sudo rm -f "$rule"; fi
   systemctl --user daemon-reload || true
   echo "Removed. Your settings are still in ~/.config/t5050."
@@ -36,6 +36,10 @@ $as install -Dm644 "$tmp" "$units/t5050.service"
 sed "s|^Exec=.*|Exec=$prefix/bin/t5050-tablet|" "$here/data/$id.desktop" > "$tmp"
 $as install -Dm644 "$tmp" "$prefix/share/applications/$id.desktop"
 $as install -Dm644 -t "$prefix/share/icons/hicolor/scalable/apps" "$here/data/$id.svg"
+$as install -Dm644 -t "$prefix/share/metainfo" "$here/data/$id.metainfo.xml"
+# Some menus read these caches instead of the files.
+if command -v update-desktop-database >/dev/null; then $as update-desktop-database -q "$prefix/share/applications" || true; fi
+if [ -e "$prefix/share/icons/hicolor/icon-theme.cache" ]; then $as gtk-update-icon-cache -q -t -f "$prefix/share/icons/hicolor" || true; fi
 if [ "$udev" ] && ! cmp -s "$here/data/70-t5050-tablet.rules" "$rule"; then
   echo "Allowing your account to read the tablet needs sudo:"
   sudo install -m644 "$here/data/70-t5050-tablet.rules" "$rule"

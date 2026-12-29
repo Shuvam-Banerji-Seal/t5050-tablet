@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.shuvam_banerji_seal.T5050Tablet</id>
+  <name>T5050 Tablet</name>
+  <summary>Set up a Cyberwolf T5050 graphics tablet</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.shuvam_banerji_seal"><name>Shuvam Banerji Seal</name></developer>
+  <description>
+    <p>Driver and settings for the Cyberwolf T5050 graphics tablet. Without it, Linux only sees a basic pen.</p>
+    <ul>
+      <li>Give the eight buttons, the dial and both pen buttons a shortcut, click, command or scrolling, everywhere or in one app</li>
+      <li>Draw your own pressure curve, and let the driver learn how hard you press</li>
+      <li>Tap, scroll and select text with the pen outside drawing apps</li>
+      <li>Use part of the tablet, match the screen's shape, or turn the tablet around</li>
+    </ul>
+    <p>This is an unofficial project, not made or endorsed by Cyberwolf.</p>
+  </description>
+  <launchable type="desktop-id">io.github.shuvam_banerji_seal.T5050Tablet.desktop</launchable>
+  <provides><binary>t5050-tablet</binary><modalias>usb:v0ED1p7821d*</modalias></provides>
+  <url type="homepage">https://github.com/Shuvam-Banerji-Seal/t5050-tablet</url>
+  <url type="bugtracker">https://github.com/Shuvam-Banerji-Seal/t5050-tablet/issues</url>
+  <url type="vcs-browser">https://github.com/Shuvam-Banerji-Seal/t5050-tablet</url>
+  <screenshots>
+    <screenshot type="default"><caption>What every button does, next to the button</caption><image>https://raw.githubusercontent.com/Shuvam-Banerji-Seal/t5050-tablet/main/docs/screenshots/buttons.png</image></screenshot>
+    <screenshot><caption>The pen's buttons, and tapping and scrolling</caption><image>https://raw.githubusercontent.com/Shuvam-Banerji-Seal/t5050-tablet/main/docs/screenshots/pen.png</image></screenshot>
+    <screenshot><caption>Your own pressure curve</caption><image>https://raw.githubusercontent.com/Shuvam-Banerji-Seal/t5050-tablet/main/docs/screenshots/pressure.png</image></screenshot>
+    <screenshot><caption>A page to try it all on</caption><image>https://raw.githubusercontent.com/Shuvam-Banerji-Seal/t5050-tablet/main/docs/screenshots/try-it.png</image></screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.1.0" date="2026-12-29"><url>https://github.com/Shuvam-Banerji-Seal/t5050-tablet/releases/tag/v1.1.0</url></release>
+    <release version="1.0.0" date="2026-12-29"><url>https://github.com/Shuvam-Banerji-Seal/t5050-tablet/releases/tag/v1.0.0</url></release>
+  </releases>
+</component>
