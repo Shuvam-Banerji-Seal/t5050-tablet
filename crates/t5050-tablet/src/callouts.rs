@@ -36,11 +36,17 @@ impl Callouts {
         let f = Rc::new(f);
         for (c, b, _) in &self.buttons { let c = *c; b.connect_clicked(glib::clone!(#[strong] f, move |_| f(c))); }
     }
-    /// Shows what each control does. `own` marks those that differ in the chosen app.
-    pub fn label(&self, action: impl Fn(Control) -> (Action, bool), chosen: Control) {
+    /// Shows what each control does, and what holding it does after a slash. Those that
+    /// differ in the chosen app are marked.
+    pub fn label(&self, action: impl Fn(Control) -> (Action, bool), hold: impl Fn(Control) -> Action, chosen: Control) {
         for (c, b, l) in &self.buttons {
             let (a, own) = action(*c);
-            let what = if a == Action::Nothing { "Not set".into() } else { a.label() };
+            let held = hold(*c);
+            let mut what = if a == Action::Nothing { "Not set".into() } else { a.label() };
+            if held != Action::Nothing {
+                what = format!("{what} / {}", held.label());
+                b.set_tooltip_text(Some(&format!("{}. Pressed: {}. Held: {}.", c.title(), a.label(), held.label())));
+            } else { b.set_tooltip_text(Some(&c.title())); }
             l.set_label(&match c {
                 Control::DialCounter | Control::Dial2Counter => format!("↺  {what}"),
                 Control::DialClockwise | Control::Dial2Clockwise => format!("↻  {what}"),

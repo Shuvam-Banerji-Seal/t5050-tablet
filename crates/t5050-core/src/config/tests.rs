@@ -30,6 +30,13 @@ fn apps_can_have_their_own_shortcuts() {
     assert_eq!(c.action_in(Some(0), Control::Button(0)), (Action::parse("ctrl+z").unwrap(), false));
     c.save(&p).unwrap();
     assert_eq!(Config::load(&p).unwrap(), c);
+    fs::write(&p, "[hold]\nbutton1 = \"ctrl+z\"\n[[apps]]\napp = \"krita\"\nshortcuts = { hold_button1 = \"f5\" }\n").unwrap();
+    let h = Config::load(&p).unwrap();
+    assert_eq!(h.hold_in(None, Control::Button(0)), (Action::parse("ctrl+z").unwrap(), false));
+    assert_eq!(h.hold_in(Some(0), Control::Button(0)), (Action::parse("f5").unwrap(), true));
+    assert_eq!(h.hold_in(None, Control::PenFar), (Action::Nothing, false));
+    fs::write(&p, "[hold]\npen_far = \"a\"\n").unwrap();
+    assert!(Config::load(&p).is_err());
     for bad in ["{ button9 = \"a\" }", "{ button1 = \"wat\" }"] {
         fs::write(&p, format!("[[apps]]\napp = \"x\"\nshortcuts = {bad}\n")).unwrap();
         assert!(Config::load(&p).is_err());

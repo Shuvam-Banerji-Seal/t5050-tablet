@@ -1,14 +1,16 @@
 //! The service itself: reads the tablet, serves the settings app, and keeps going.
-use crate::{hyprland::Hyprland, poll, tablet::{Tablet, Virtual, connect}};
+use crate::{hyprland::Hyprland, notify, poll, tablet::{Tablet, Virtual, connect}};
 use std::{
     fs, io::{self, ErrorKind, Read, Write},
     os::{fd::AsRawFd, unix::net::{UnixListener, UnixStream}},
     sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant},
 };
-use t5050_core::{config::{self, Config, TouchMode}, engine::Engine, ipc::{Command, Cover, Problem, Status}, protocol::Report};
+use t5050_core::{config::{self, Config, Control, TouchMode}, engine::Engine, ipc::{Command, Cover, Problem, Status}, protocol::Report};
 
 /// The app gets at most this many live updates.
 const UPDATE_EVERY: Duration = Duration::from_millis(16);
+/// How often systemd hears that the driver is alive. The service file allows ten times as long.
+const ALIVE_EVERY: Duration = Duration::from_secs(2);
 
 /// Runs until `stop` is set. Settings are read again whenever `reload` is.
 pub fn run(stop: &AtomicBool, reload: &AtomicBool) -> io::Result<()> {
@@ -31,9 +33,12 @@ pub fn run(stop: &AtomicBool, reload: &AtomicBool) -> io::Result<()> {
         engine, tablet: None, hyprland: Hyprland::default(), clients: vec![], dirty: false, sent: Instant::now(), announced: false, saved: 0, switched: false,
     };
     let mut tried: Option<Instant> = None;
+    let mut alive = Instant::now();
+    notify("READY=1");
 
     while !stop.load(Ordering::Relaxed) {
         if reload.swap(false, Ordering::Relaxed) { d.reload(); }
+        if alive.elapsed() >= ALIVE_EVERY { notify("WATCHDOG=1"); alive = Instant::now(); }
         if d.tablet.is_none() && tried.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             d.try_connect();
             tried = Some(Instant::now());
@@ -46,7 +51,9 @@ pub fn run(stop: &AtomicBool, reload: &AtomicBool) -> io::Result<()> {
         d.broadcast();
         let mut fds = vec![listener.as_raw_fd(), d.tablet.as_ref().map_or(-1, |t| t.raw.as_raw_fd()), d.hyprland.events.as_ref().map_or(-1, |s| s.as_raw_fd())];
         fds.extend(d.clients.iter().map(|c| c.stream.as_raw_fd()));
-        let ready = poll(&fds, if d.dirty && !d.clients.is_empty() { UPDATE_EVERY } else { Duration::from_secs(1) });
+        let idle = if d.dirty && !d.clients.is_empty() { UPDATE_EVERY } else { Duration::from_secs(1) };
+        let ready = poll(&fds, d.engine.next_tick().map_or(idle, |t| t.min(idle)));
+        if d.engine.next_tick().is_some() { d.with_output(|e, o| e.tick(Instant::now(), o)); d.requests(); }
         if ready[1] { d.read_tablet(); }
         if ready[2] {
             if d.hyprland.read() { d.hyprland = Hyprland::default(); }
@@ -82,9 +89,9 @@ impl Driver {
         if self.announced && (self.status.problem, &self.status.detail) == (problem, &detail) { return; }
         self.announced = true;
         match problem {
-            None => println!("tablet ready"),
-            Some(Problem::NotPluggedIn) => println!("waiting for the tablet"),
-            Some(p) => eprintln!("{p:?}: {detail}"),
+            None => { println!("tablet ready"); notify("STATUS=The tablet is connected"); }
+            Some(Problem::NotPluggedIn) => { println!("waiting for the tablet"); notify("STATUS=Waiting for the tablet"); }
+            Some(p) => { eprintln!("{p:?}: {detail}"); notify(&format!("STATUS={detail}")); }
         }
         (self.status.problem, self.status.detail) = (problem, detail);
         self.dirty = true;
@@ -125,10 +132,10 @@ impl Driver {
         self.with_output(|e, o| e.set_finger(finger, o));
     }
     fn read_tablet(&mut self) {
-        let Some(t) = &mut self.tablet else { return };
         let mut buf = [0; 64];
         let mut arrived = false;
         loop {
+            let Some(t) = &mut self.tablet else { return };
             match t.raw.read(&mut buf) {
                 Ok(0) => return self.disconnect(None),
                 Ok(n) => {
@@ -147,20 +154,15 @@ impl Driver {
                             (self.status.hardest, self.status.strokes) = (self.engine.hardest(), self.engine.strokes().len());
                         }
                         Some(Report::Pad(p)) => {
-                            self.engine.pad(p, &mut t.out);
+                            self.engine.pad(p, Instant::now(), &mut t.out);
                             self.status.dial_total += i64::from(p.dial);
-                            self.status.second_dial = self.engine.second_dial;
                             self.status.pad = p;
                         }
                         None => continue,
                     }
                     self.dirty = true;
                     if let Some(e) = t.out.failed.take() { return self.disconnect(Some(e)); }
-                    let (next, cover, switch) = (std::mem::take(&mut t.out.next_monitor), std::mem::take(&mut t.out.switch_cover), std::mem::take(&mut t.out.switch_pen));
-                    if next { self.hyprland.next(); self.status.cover = Cover::Usual; }
-                    if cover { self.status.cover = self.hyprland.switch_cover(); }
-                    if switch { self.switched = !self.switched; }
-                    if next || cover || switch { return self.update_pen(); }
+                    if self.requests() { return; }
                 }
                 Err(e) if e.kind() == ErrorKind::WouldBlock => {
                     if arrived { self.hyprland.look(); self.update_pen(); }
@@ -171,6 +173,29 @@ impl Driver {
             }
         }
     }
+    /// Does what buttons asked for that takes more than this tablet. True if the pen may have moved elsewhere.
+    fn requests(&mut self) -> bool {
+        let dial = self.engine.second_dial;
+        if dial != self.status.second_dial {
+            (self.status.second_dial, self.dirty) = (dial, true);
+            let turn = if dial { Control::Dial2Clockwise } else { Control::DialClockwise };
+            self.notice(&format!("Dial: {}", self.engine.config().action_in(self.status.app, turn).0.label()));
+        }
+        let Some(out) = self.tablet.as_mut().map(|t| &mut t.out) else { return false };
+        let (next, cover, switch) = (std::mem::take(&mut out.next_monitor), std::mem::take(&mut out.switch_cover), std::mem::take(&mut out.switch_pen));
+        if !(next || cover || switch) { return false; }
+        if next { self.hyprland.next(); self.status.cover = Cover::Usual; }
+        if cover {
+            self.status.cover = self.hyprland.switch_cover();
+            self.notice(if self.status.cover == Cover::Window { "Tablet covers this window" } else { "Tablet covers all monitors" });
+        }
+        if switch { self.switched = !self.switched; }
+        self.update_pen();
+        if switch { self.notice(if self.engine.is_finger() { "Pen scrolls" } else { "Pen draws" }); }
+        self.dirty = true;
+        true
+    }
+    fn notice(&self, text: &str) { if self.engine.config().screen.notices { self.hyprland.say(text); } }
     fn with_output(&mut self, f: impl FnOnce(&mut Engine, &mut Virtual)) {
         let mut nowhere = Virtual::default();
         f(&mut self.engine, self.tablet.as_mut().map_or(&mut nowhere, |t| &mut t.out));

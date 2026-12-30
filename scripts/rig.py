@@ -11,7 +11,7 @@ _numbers = itertools.count(60 + os.getpid() % 900)
 
 
 class Rig:
-    def __init__(self, settings="", theme="light", page="buttons"):
+    def __init__(self, settings="", theme="light", page="buttons", service=False):
         self.box = tempfile.mkdtemp()
         self.display = f":{next(_numbers)}"
         self.running = []
@@ -28,6 +28,12 @@ class Rig:
             DISPLAY=self.display, GDK_BACKEND="x11", GSK_RENDERER="cairo", GTK_A11Y="none", GDK_DEBUG="no-portals",
             ADW_DISABLE_PORTAL="1", ADW_DEBUG_COLOR_SCHEME=f"prefer-{theme}", GIO_USE_VFS="local")
         self.env.pop("WAYLAND_DISPLAY", None)
+        # The app must never reach the real service from here.
+        os.makedirs(self.box + "/bin")
+        with open(self.box + "/bin/systemctl", "w") as f:
+            f.write("#!/bin/sh\n" + ("echo LoadState=loaded; echo UnitFileState=enabled; echo Restart=always\n" if service else "exit 1\n"))
+        os.chmod(self.box + "/bin/systemctl", 0o755)
+        self.env["PATH"] = self.box + "/bin:" + os.environ["PATH"]
 
     def __enter__(self):
         self._start("Xvfb", self.display, "-screen", "0", f"{WIDTH}x{HEIGHT}x24", "-nolisten", "tcp")

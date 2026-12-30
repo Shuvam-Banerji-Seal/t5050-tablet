@@ -41,12 +41,12 @@ fn build(gtk_app: &adw::Application) {
         ("pen", "Pen", "document-edit-symbolic", pages::pen::build(&app)),
         ("area", "Area", "view-fullscreen-symbolic", pages::area::build(&app)),
         ("draw", "Try it", "applications-graphics-symbolic", pages::draw::build(&app)),
+        ("driver", "Driver", "emblem-system-symbolic", pages::driver::build(&app)),
     ] {
         stack.add_titled_with_icon(&page, Some(name), title, icon);
     }
 
     let menu = gio::Menu::new();
-    menu.append(Some("Start the driver when I log in"), Some("win.autostart"));
     menu.append(Some("Reset all settings…"), Some("win.reset"));
     menu.append(Some("About T5050 Tablet"), Some("win.about"));
     let header = adw::HeaderBar::builder()

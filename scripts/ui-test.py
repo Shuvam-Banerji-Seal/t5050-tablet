@@ -47,9 +47,9 @@ with Rig() as rig:
     rig.click(333, 176); shot("in-krita")
     check("other apps keep the shortcut", settings()["buttons"][0] == "ctrl+y" and settings()["apps"][0].get("shortcuts", {}) == {})
 
-    rig.click(456, 27); time.sleep(.3); shot("pen")
+    rig.click(396, 27); time.sleep(.3); shot("pen")
     rig.click(421, 131); time.sleep(.2); shot("pen-far")  # the label of the button further up
-    rig.scroll(9)                                         # down to the curve
+    rig.scroll(12)                                        # down to the curve
     shot("curve")
     curve = lambda: settings().get("pressure", {}).get("curve", [])
     rig.click(520, 330)                                   # the middle of the graph, high up
@@ -62,6 +62,21 @@ with Rig() as rig:
     check("a right click removes it", curve() == [[0.0, 0.0], [1.0, 1.0]])
     rig.click(475, 582); time.sleep(.3)
     check("a ready-made curve", len(curve()) == 3 and curve()[1][1] > .5)
+
+with Rig(settings='[hold]\nbutton1 = "f5"\n') as rig:
+    rig.scroll(9); shot("hold")
+    rig.click(739, 750); rig.keys(29, 48)             # Record in the second group, then Ctrl+B
+    check("holding gets its own shortcut", settings()["hold"] == {"button1": "ctrl+b"} and settings()["buttons"][0] == "ctrl+z")
+
+with Rig(page="area") as rig:
+    rig.click(276, 506)                               # Line up the corners
+    def touch(x, y):
+        for _ in range(25): rig.pen(x, y, 200)
+        for _ in range(5): rig.pen(x, y)
+        time.sleep(.4)
+    touch(.02, .03); shot("corner"); touch(.97, .95); shot("lined-up")
+    a = settings().get("area", {})
+    check("two touches line up the area", abs(a.get("x", 0) - 5.08) < .1 and abs(a.get("y", 0) - 4.57) < .1 and abs(a["width"] - 241.3) < .2 and abs(a["height"] - 140.2) < .2)
 
 print("all good" if not failed else f"{failed} failed")
 sys.exit(bool(failed))

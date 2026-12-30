@@ -34,7 +34,7 @@ Give each one a keyboard shortcut, a mouse click, scrolling or a command. Press 
 
 The dial holds two sets of actions, and pressing it switches between them: zoom and scroll, to begin with.
 
-Any of these can differ in a single app, such as brush size on the dial in Krita.\*
+Buttons can do something else when held down, and any of this can differ in a single app, such as brush size on the dial in Krita.\*
 
 </td>
 </tr>
@@ -56,9 +56,7 @@ Outside drawing apps, the pen works like a finger on a phone:\* tap to click, dr
 
 ### Pressure
 
-Draw your own curve with up to ten points, or start from a ready-made one. The driver learns how hard you usually press, or uses a range you measure.
-
-"Steady my hand" smooths slow, careful lines without making quick ones lag.
+Even the lightest touch draws. Bend your own curve with up to ten points, or start from a ready-made one. The driver learns how hard you usually press, or uses a range you measure.
 
 </td>
 </tr>
@@ -67,7 +65,7 @@ Draw your own curve with up to ten points, or start from a ready-made one. The d
 
 ### Area and screen
 
-Use part of the tablet, match the screen's shape so circles stay round, or turn the tablet for left-handed use.
+Line up the tablet's printed corners with the screen by touching them. Use part of the tablet, match the screen's shape so circles stay round, or turn the tablet for left-handed use.
 
 Tie the pen to one monitor, or let it follow the focused one.\* A button can also stretch the whole tablet over just the focused window, then over all monitors.\*
 
@@ -81,6 +79,26 @@ Tie the pen to one monitor, or let it follow the focused one.\* A button can als
 ### Try it
 
 A page to draw on that shows the pressure apps receive. If it works here, it works in other apps that support tablets.
+
+</td>
+</tr>
+<tr>
+<td>
+
+### Steady hand
+
+Takes the trembling out of your lines while keeping the shape of small letters. A button can also slow the pen for detail, or keep lines straight, while you hold it.
+
+</td>
+<td><img src="docs/screenshots/steady.png" alt="The same shaky handwriting, first as it is and then steadied"></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/driver.png" alt="Switches for starting at login and starting again after a problem"></td>
+<td>
+
+### Always there
+
+The driver starts when you log in, and starts again by itself if it ever stops or freezes. The Driver page has the switches, a repair button, and a way to save your settings.
 
 </td>
 </tr>

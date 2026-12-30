@@ -3,7 +3,7 @@ use crate::{action_rows, apps, art::{self, FAR, NEAR, Pen}, callouts::Callouts, 
 use adw::prelude::*;
 use gtk::glib;
 use std::{cell::{Cell, RefCell}, rc::Rc};
-use t5050_core::{config::{Control, TouchMode}, ipc::Command, protocol::MAX_PRESSURE};
+use t5050_core::{action::Action, config::{Control, TouchMode}, ipc::Command, protocol::MAX_PRESSURE};
 
 fn slider(title: &str, subtitle: &str, lo: f64, hi: f64, step: f64, value: f64, ends: Option<(&str, &str)>) -> (adw::ActionRow, gtk::Scale) {
     let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, lo, hi, step);
@@ -70,11 +70,11 @@ fn buttons(app: &Rc<App>) -> adw::PreferencesGroup {
     group.add(&editor);
     let show = Rc::new(glib::clone!(#[strong] app, #[strong] chosen, #[strong] callouts, #[weak] editor, #[weak] picture, move |c: Control, rebuild: bool| {
         chosen.set(c);
-        callouts.label(|c| app.action(c), c);
+        callouts.label(|c| app.action(c), |_| Action::Nothing, c);
         picture.queue_draw();
         if !rebuild { return; }
         let whose = app.editing().and_then(|i| app.config().apps.get(i).map(|a| format!("In {}. Choose “Everywhere” on the Buttons page to change it for all apps.", a.app)));
-        editor.set_child(Some(&action_rows::build(&app, c, &c.title(), whose.as_deref().unwrap_or(""))));
+        editor.set_child(Some(&action_rows::build(&app, c, false, &c.title(), whose.as_deref().unwrap_or(""))));
     }));
     show(Control::PenNearTip, true);
     callouts.connect_clicked(glib::clone!(#[strong] show, move |c| show(c, true)));
@@ -100,6 +100,12 @@ fn touch(app: &Rc<App>) -> adw::PreferencesGroup {
     if !apps::on_hyprland() { mode.set_subtitle("Only Hyprland tells the driver which app is in front. Elsewhere, “Except in drawing apps” always draws."); }
     mode.connect_selected_notify(glib::clone!(#[strong] app, move |r| { let m = MODES[r.selected() as usize].0; app.edit(|c| c.touch.mode = m); }));
     group.add(&mode);
+    let still = adw::SpinRow::with_range(0.0, 3000.0, 50.0);
+    still.set_title("Right-click after holding still, milliseconds");
+    still.set_subtitle("0 turns it off");
+    still.set_value(app.config().touch.hold_ms.into());
+    still.connect_value_notify(glib::clone!(#[strong] app, move |r| { let v = r.value() as u32; app.edit(|c| c.touch.hold_ms = v); }));
+    group.add(&still);
     let list = adw::ExpanderRow::builder().title("Drawing apps").subtitle("The pen always draws in these").build();
     let rows: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::default();
     let shown: Rc<RefCell<Vec<String>>> = Rc::default();
@@ -145,7 +151,7 @@ fn pressure(app: &Rc<App>) -> adw::PreferencesGroup {
         auto.set_subtitle(&match (p.auto, s.strokes) {
             (false, _) => "Uses the value below instead".into(),
             (true, 0) => "Draw a few strokes to teach it".to_string(),
-            (true, n) => format!("Full pressure is at {} of {MAX_PRESSURE}, going by your last {n} strokes", s.hardest),
+            (true, n) => format!("Your usual strokes reach half pressure, going by the last {n}. Full pressure is at {} of {MAX_PRESSURE}.", s.hardest),
         });
         forget.set_visible(p.auto && s.strokes > 0);
         measure.set_visible(!p.auto);
@@ -166,7 +172,7 @@ fn pressure(app: &Rc<App>) -> adw::PreferencesGroup {
 
 fn steady(app: &Rc<App>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
-    let (row, scale) = slider("Steady my hand", "Smooths slow, careful lines. Quick strokes stay quick.", 0.0, 1.0, 0.05, app.config().pen.smoothing, Some(("Off", "Most")));
+    let (row, scale) = slider("Steady my hand", "Takes the trembling out of your lines. They follow a little behind the pen and catch up when you lift it.", 0.0, 1.0, 0.05, app.config().pen.smoothing, Some(("Off", "Most")));
     scale.connect_value_changed(glib::clone!(#[strong] app, move |s| { let v = s.value(); app.edit(|c| c.pen.smoothing = v); }));
     group.add(&row);
     group

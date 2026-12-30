@@ -1,49 +1,53 @@
 //! Keeping up with Hyprland: which window is in front, where the monitors are,
 //! and which of them the pen covers.
 use serde_json::Value;
-use std::{env, ffi::OsString, fs, io::{ErrorKind, Read}, os::unix::net::UnixStream, path::PathBuf, process, time::{Duration, Instant}};
+use std::{env, fs, io::{ErrorKind, Read, Write}, os::unix::net::UnixStream, path::PathBuf, time::{Duration, Instant}};
 use t5050_core::{config::is_monitor_name, engine::{Mapping, Rect}, ipc::Cover};
 
-/// `hyprctl` for one running Hyprland.
-struct Hyprctl(OsString);
-impl Hyprctl {
+/// One running Hyprland, by the directory of its sockets.
+struct Instance(PathBuf);
+impl Instance {
     /// Finds the newest running instance. Old ones leave their directories behind.
-    fn find() -> Option<(Hyprctl, UnixStream)> {
+    fn find() -> Option<(Instance, UnixStream)> {
         let base = PathBuf::from(env::var_os("XDG_RUNTIME_DIR")?).join("hypr");
         let mut dirs: Vec<_> = fs::read_dir(base).ok()?.flatten().collect();
         dirs.sort_by_key(|d| std::cmp::Reverse(d.metadata().and_then(|m| m.modified()).ok()));
-        dirs.iter().find_map(|d| Some((Hyprctl(d.file_name()), UnixStream::connect(d.path().join(".socket2.sock")).ok()?)))
+        dirs.iter().find_map(|d| Some((Instance(d.path()), UnixStream::connect(d.path().join(".socket2.sock")).ok()?)))
     }
-    fn ask(&self, args: &[&str]) -> Option<String> {
-        let o = process::Command::new("hyprctl").arg("--instance").arg(&self.0).args(args).output().ok()?;
-        Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+    /// Sends what `hyprctl` would. A Hyprland that hangs must not take the pen with it, hence the short limit.
+    fn ask(&self, request: &str) -> Option<String> {
+        let mut s = UnixStream::connect(self.0.join(".socket.sock")).ok()?;
+        s.set_read_timeout(Some(Duration::from_millis(300))).ok()?;
+        s.set_write_timeout(Some(Duration::from_millis(300))).ok()?;
+        s.write_all(request.as_bytes()).ok()?;
+        let mut answer = vec![];
+        s.read_to_end(&mut answer).ok()?;
+        Some(String::from_utf8_lossy(&answer).trim().to_string())
     }
-    fn json(&self, args: &[&str]) -> Value { self.ask(args).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default() }
-    /// Tries the Lua form first, then the one for older versions.
-    fn either(&self, lua: &str, older: [&str; 2]) -> bool {
-        self.ask(&["eval", lua]).as_deref() == Some("ok") || self.ask(&older).as_deref() == Some("ok")
-    }
+    fn json(&self, what: &str) -> Value { self.ask(&format!("j/{what}")).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default() }
+    fn eval(&self, lua: &str) -> bool { self.ask(&format!("/eval {lua}")).as_deref() == Some("ok") }
     /// Tells Hyprland where the pen goes.
     fn aim(&self, aim: &Aim) -> bool {
         let name = t5050_core::PEN_NAME.to_lowercase().replace(' ', "-");
         let (out, r) = (&aim.output, aim.region.unwrap_or(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }));
         let absolute = aim.region.is_some();
         let lua = format!("hl.device({{ name = \"{name}\", output = \"{out}\", region_position = {{ {}, {} }}, region_size = {{ {}, {} }}, absolute_region_position = {absolute} }})", r.x, r.y, r.w, r.h);
-        if self.ask(&["eval", &lua]).as_deref() == Some("ok") { return true; }
+        if self.eval(&lua) { return true; }
+        // Versions before the Lua config.
         let older = [format!("output {out}"), format!("region_position {} {}", r.x, r.y), format!("region_size {} {}", r.w, r.h), format!("absolute_region_position {absolute}")]
             .map(|v| format!("keyword device[{name}]:{v}")).join(" ; ");
-        self.ask(&["--batch", &older]).is_some_and(|a| !a.is_empty() && a.split_whitespace().all(|w| w == "ok"))
+        self.ask(&format!("[[BATCH]]{older}")).is_some_and(|a| !a.is_empty() && a.split_whitespace().all(|w| w == "ok"))
     }
     /// Shows a short message on the screen.
-    fn say(&self, text: &str) { self.ask(&["notify", "-1", "1500", "0", text]); }
+    fn say(&self, text: &str) { self.ask(&format!("/notify -1 1500 0 {text}")); }
     fn window(&self) -> Window {
-        let w = self.json(&["activewindow", "-j"]);
+        let w = self.json("activewindow");
         let pair = |k: &str| Some((w[k][0].as_f64()?, w[k][1].as_f64()?));
         let area = pair("at").zip(pair("size")).filter(|(_, (w, h))| *w >= 1.0 && *h >= 1.0).map(|((x, y), (w, h))| Rect { x, y, w, h });
         Window { class: w["class"].as_str().unwrap_or_default().into(), title: w["title"].as_str().unwrap_or_default().into(), area }
     }
     fn monitors(&self) -> Vec<Monitor> {
-        let all = self.json(&["monitors", "-j"]);
+        let all = self.json("monitors");
         let mut all: Vec<_> = all.as_array().into_iter().flatten().filter(|m| m["mirrorOf"].as_str().is_none_or(|o| o == "none")).filter_map(Monitor::read).collect();
         all.sort_by(|a, b| (a.area.x, a.area.y).partial_cmp(&(b.area.x, b.area.y)).unwrap_or(std::cmp::Ordering::Equal));
         all
@@ -92,11 +96,11 @@ impl Hyprland {
 
     pub fn connect(&mut self, output: &str, cover: Cover) {
         *self = Hyprland { tried: Some(Instant::now()), cover, ..Hyprland::default() };
-        let Some((ctl, stream)) = Hyprctl::find() else { return };
+        let Some((ctl, stream)) = Instance::find() else { return };
         self.usual = match output {
             "all" => String::new(),
             "focused" => "current".into(),
-            "desktop" | "" => ctl.json(&["getoption", "input:tablet:output", "-j"])["str"].as_str().filter(|o| !o.contains("EMPTY")).unwrap_or_default().into(),
+            "desktop" | "" => ctl.json("getoption input:tablet:output")["str"].as_str().filter(|o| !o.contains("EMPTY")).unwrap_or_default().into(),
             name => name.into(),
         };
         // Without a choice in the settings, Hyprland's own config already has the pen where it belongs.
@@ -108,7 +112,7 @@ impl Hyprland {
         if stream.set_nonblocking(true).is_ok() { self.events = Some(stream); }
     }
     /// Points the pen at what it should cover now, if that changed.
-    fn aim(&mut self, ctl: &Hyprctl) {
+    fn aim(&mut self, ctl: &Instance) {
         let whole = |output: &str| Aim { output: output.into(), region: None };
         let aim = match (self.cover, self.window.as_ref().and_then(|w| w.area)) {
             (Cover::Usual, _) => whole(&self.usual),
@@ -120,14 +124,15 @@ impl Hyprland {
         if !ctl.aim(&aim) { eprintln!("Hyprland did not accept where the pen should go"); }
         self.aimed = Some(aim);
     }
+    /// Shows a short message on the screen, if there is a Hyprland to show it.
+    pub fn say(&self, text: &str) { if self.events.is_some() && let Some((ctl, _)) = Instance::find() { ctl.say(text); } }
     /// Changes between the focused window and all monitors.
     pub fn switch_cover(&mut self) -> Cover {
-        let Some((ctl, _)) = Hyprctl::find() else { eprintln!("covering a window needs Hyprland"); return self.cover };
+        let Some((ctl, _)) = Instance::find() else { eprintln!("covering a window needs Hyprland"); return self.cover };
         self.cover = if self.cover == Cover::Window { Cover::Everything } else { Cover::Window };
         self.window = Some(ctl.window());
         self.monitors = ctl.monitors();
         self.aim(&ctl);
-        ctl.say(if self.cover == Cover::Window { "Tablet covers this window" } else { "Tablet covers all monitors" });
         self.cover
     }
     /// Monitors can change without an event, so look again now and then.
@@ -136,7 +141,7 @@ impl Hyprland {
         let window = self.cover == Cover::Window;
         let monitors = self.looked.is_none_or(|t| t.elapsed() >= Duration::from_secs(5));
         if !window && !monitors { return; }
-        let Some((ctl, _)) = Hyprctl::find() else { return };
+        let Some((ctl, _)) = Instance::find() else { return };
         if window { self.window = Some(ctl.window()); self.aim(&ctl); }
         if !monitors { return; }
         self.monitors = ctl.monitors();
@@ -162,12 +167,12 @@ impl Hyprland {
 
     /// Focuses the monitor after the one the pen is on, and takes the pen along. The pen covers a whole monitor again.
     pub fn next(&mut self) {
-        let Some((ctl, _)) = Hyprctl::find() else { return eprintln!("switching monitors needs Hyprland") };
+        let Some((ctl, _)) = Instance::find() else { return eprintln!("switching monitors needs Hyprland") };
         self.monitors = ctl.monitors();
         let own = !matches!(self.usual.as_str(), "" | "current");
         let now = self.monitors.iter().position(|m| if own { m.name == self.usual } else { m.focused }).unwrap_or(0);
         let Some(next) = self.monitors.get((now + 1) % self.monitors.len().max(1)).map(|m| m.name.clone()) else { return };
-        if !ctl.either(&format!("hl.dispatch(hl.dsp.focus({{ monitor = \"{next}\" }}))"), ["dispatch", &format!("focusmonitor {next}")]) {
+        if !ctl.eval(&format!("hl.dispatch(hl.dsp.focus({{ monitor = \"{next}\" }}))")) && ctl.ask(&format!("/dispatch focusmonitor {next}")).as_deref() != Some("ok") {
             return eprintln!("Hyprland did not switch to {next}");
         }
         for m in &mut self.monitors { m.focused = m.name == next; }

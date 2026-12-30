@@ -8,7 +8,7 @@ mod hyprland;
 mod tablet;
 mod uinput;
 
-use std::{env, io::{self, Read}, os::fd::{AsRawFd, RawFd}, process, sync::atomic::{AtomicBool, Ordering}, time::Duration};
+use std::{env, io::{self, Read}, os::{fd::{AsRawFd, RawFd}, linux::net::SocketAddrExt, unix::net::{SocketAddr, UnixDatagram}}, process, sync::atomic::{AtomicBool, Ordering}, time::Duration};
 use t5050_core::config::{self, Config};
 
 const HELP: &str = "t5050d: driver for the Cyberwolf T5050 graphics tablet
@@ -35,6 +35,17 @@ fn serve() -> io::Result<()> {
         unsafe { libc::signal(sig, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t) };
     }
     driver::run(&STOP, &RELOAD)
+}
+
+/// Tells systemd how the driver is doing, if systemd started it.
+fn notify(state: &str) {
+    let Some(path) = env::var_os("NOTIFY_SOCKET") else { return };
+    let Ok(socket) = UnixDatagram::unbound() else { return };
+    // A name that starts with @ is not a file.
+    let _ = match path.as_encoded_bytes().strip_prefix(b"@") {
+        Some(name) => SocketAddr::from_abstract_name(name).and_then(|a| socket.send_to_addr(state.as_bytes(), &a)),
+        None => socket.send_to(state.as_bytes(), &path),
+    };
 }
 
 /// Waits until something can be read, and tells which.

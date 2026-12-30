@@ -44,6 +44,8 @@ impl App {
     }
 
     pub fn config(&self) -> Config { self.config.borrow().clone() }
+    /// Replaces all settings, such as with ones from a file.
+    pub fn replace(self: &Rc<Self>, config: Config) { self.editing.set(None); self.edit(|c| *c = config); self.flush(); }
     pub fn status(&self) -> Status { self.status.borrow().clone() }
     pub fn online(&self) -> bool { self.link.borrow().is_some() }
     pub fn toast(&self, text: &str) { self.toasts.add_toast(adw::Toast::builder().title(glib::markup_escape_text(text)).build()); }
@@ -66,6 +68,17 @@ impl App {
     }
     /// What a control does in the app being edited, and whether that is only there.
     pub fn action(&self, c: Control) -> (Action, bool) { self.config.borrow().action_in(self.editing.get(), c) }
+    /// The same for holding it down.
+    pub fn hold(&self, c: Control) -> (Action, bool) { self.config.borrow().hold_in(self.editing.get(), c) }
+    pub fn set_hold(self: &Rc<Self>, c: Control, action: Option<Action>) {
+        let app = self.editing.get();
+        self.edit(|cfg| match (app.and_then(|i| cfg.apps.get_mut(i)), action) {
+            (Some(a), Some(action)) => { a.shortcuts.insert(format!("hold_{}", c.key()), action.to_string()); }
+            (Some(a), None) => { a.shortcuts.remove(&format!("hold_{}", c.key())); }
+            (None, Some(Action::Nothing) | None) => { cfg.hold.remove(c.key()); }
+            (None, Some(action)) => { cfg.hold.insert(c.key().into(), action.to_string()); }
+        });
+    }
     /// Sets what a control does. `None` puts it back to what it does everywhere.
     pub fn set_action(self: &Rc<Self>, c: Control, action: Option<Action>) {
         let app = self.editing.get();

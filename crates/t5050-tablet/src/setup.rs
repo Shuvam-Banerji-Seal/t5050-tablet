@@ -3,7 +3,7 @@ use crate::state::App;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::{cell::Cell, io::Write, process::{Command, Stdio}, rc::Rc};
-use t5050_core::{UDEV_RULES, config::Config, ipc::Problem};
+use t5050_core::{UDEV_RULES, config::{Config, config_path}, ipc::Problem};
 
 const SERVICE: &str = "t5050.service";
 /// Something a banner button does. Tells whether it worked.
@@ -20,8 +20,38 @@ fn start_driver() -> bool {
         .is_some_and(|me| Command::new(me.with_file_name("t5050d")).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok())
 }
 
+pub fn restart() -> bool { systemctl(&["restart"]) || start_driver() }
+pub fn stop() -> bool { systemctl(&["stop"]) }
+
+/// Whether the service starts at login, and whether it starts again by itself. None if there is no service.
+pub fn service_state() -> Option<(bool, bool)> {
+    let out = Command::new("systemctl").args(["--user", "show", SERVICE, "-p", "LoadState,UnitFileState,Restart"]).output().ok()?;
+    let out = String::from_utf8_lossy(&out.stdout).to_string();
+    let has = |line: &str| out.lines().any(|l| l == line);
+    has("LoadState=loaded").then(|| (has("UnitFileState=enabled"), !has("Restart=no")))
+}
+pub fn set_login(on: bool) -> bool { systemctl(&[if on { "enable" } else { "disable" }]) }
+/// Uses a small file next to the service, so that updates to the service itself still arrive.
+pub fn set_restart(on: bool) -> bool {
+    let Some(dir) = config_path().parent().and_then(|p| p.parent()).map(|p| p.join("systemd/user/t5050.service.d")) else { return false };
+    let file = dir.join("restart.conf");
+    let changed = if on { std::fs::remove_file(&file).is_ok() || !file.exists() }
+        else { std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, "[Service]\nRestart=no\nWatchdogSec=0\n")).is_ok() };
+    changed && Command::new("systemctl").args(["--user", "daemon-reload"]).status().is_ok_and(|s| s.success())
+}
+/// Everything that helps with a bug report. The home folder is left out, because it often has a name in it.
+pub fn report() -> String {
+    let run = |program: &str, args: &[&str]| Command::new(program).args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let settings = std::fs::read_to_string(config_path()).unwrap_or_else(|_| "defaults".into());
+    let text = format!("T5050 Tablet {}\nDesktop: {}\nKernel: {}\n\nService:\n{}\n\nLast messages:\n{}\n\nSettings:\n{}\n",
+        env!("CARGO_PKG_VERSION"), std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(), run("uname", &["-r"]),
+        run("systemctl", &["--user", "show", SERVICE, "-p", "ActiveState,NRestarts,StatusText,UnitFileState"]),
+        run("journalctl", &["--user", "-u", SERVICE, "-n", "40", "--no-pager", "-o", "short-iso", "--no-hostname"]), settings.trim());
+    match std::env::var("HOME") { Ok(home) if home.len() > 1 => text.replace(&home, "~"), _ => text }
+}
+
 /// Installs the udev rule after asking for an administrator password.
-fn allow_access() -> bool {
+pub fn allow_access() -> bool {
     let script = "cat > /etc/udev/rules.d/70-t5050-tablet.rules && udevadm control --reload && udevadm trigger --action=add --subsystem-match=hidraw --subsystem-match=input --subsystem-match=misc && udevadm settle";
     let Ok(mut child) = Command::new("pkexec").args(["sh", "-c", script]).stdin(Stdio::piped()).spawn() else { return false };
     let wrote = child.stdin.take().is_some_and(|mut i| i.write_all(UDEV_RULES.as_bytes()).is_ok());
@@ -62,14 +92,6 @@ pub fn actions(app: &Rc<App>, window: &adw::ApplicationWindow) {
             .comments("Unofficial Linux driver and settings for the Cyberwolf T5050. Not made or endorsed by Cyberwolf.")
             .website(env!("CARGO_PKG_REPOSITORY")).issue_url(concat!(env!("CARGO_PKG_REPOSITORY"), "/issues")).license_type(gtk::License::MitX11).build().present(Some(&window));
     }));
-    let autostart = gio::SimpleAction::new_stateful("autostart", None, &false.to_variant());
-    autostart.connect_activate(glib::clone!(#[strong] app, move |a, _| {
-        let on = !a.state().and_then(|s| s.get::<bool>()).unwrap_or(false);
-        if systemctl(&[if on { "enable" } else { "disable" }]) { a.set_state(&on.to_variant()); } else { app.toast("Could not change this. The driver's service isn't installed."); }
-    }));
-    glib::spawn_future_local(glib::clone!(#[weak] autostart, async move {
-        if gio::spawn_blocking(|| systemctl(&["is-enabled"])).await.unwrap_or(false) { autostart.set_state(&true.to_variant()); }
-    }));
     let reset = gio::SimpleAction::new("reset", None);
     reset.connect_activate(glib::clone!(#[strong] app, #[weak] window, move |_, _| {
         let d = adw::AlertDialog::new(Some("Reset all settings?"), Some("Every shortcut, the pressure curve and the tablet area go back to how they started. The window closes so it can start fresh."));
@@ -80,5 +102,5 @@ pub fn actions(app: &Rc<App>, window: &adw::ApplicationWindow) {
             if answer == "reset" { app.edit(|c| *c = Config::default()); app.flush(); window.close(); }
         }));
     }));
-    for a in [&about, &autostart, &reset] { window.add_action(a); }
+    for a in [&about, &reset] { window.add_action(a); }
 }

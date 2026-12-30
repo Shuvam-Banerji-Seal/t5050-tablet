@@ -1,12 +1,18 @@
 [Unit]
 Description=Driver for the Cyberwolf T5050 graphics tablet
 Documentation=https://github.com/Shuvam-Banerji-Seal/t5050-tablet
+# Never give up on it.
+StartLimitIntervalSec=0
 
 [Service]
+Type=notify
 ExecStart=@bindir@/t5050d
 ExecReload=/bin/kill -HUP $MAINPID
-Restart=on-failure
-RestartSec=2
+# Start it again whenever it stops or stops answering, unless someone stopped it on purpose.
+Restart=always
+RestartSec=1
+WatchdogSec=20
+TimeoutStopSec=5
 # 3 means that another copy is already running.
 RestartPreventExitStatus=3
 # Programs opened from a tablet button outlive a driver restart.

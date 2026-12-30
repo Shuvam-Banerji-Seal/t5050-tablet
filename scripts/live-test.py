@@ -5,8 +5,9 @@ For Hyprland. It opens a throwaway browser window and moves the real pointer for
 about 20 seconds, so leave the mouse alone. Before every touch it checks that
 the pointer is over its own window, and stops if it isn't.
 Usage: scripts/live-test.py [zen-browser|chromium|...]    after `cargo build`
+T5050D chooses another driver program to test.
 """
-import http.server, json, os, shutil, struct, subprocess, sys, tempfile, threading, time
+import http.server, json, os, shutil, signal, struct, subprocess, sys, tempfile, threading, time
 
 root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 browser = sys.argv[1] if len(sys.argv) > 1 else "chromium"
@@ -16,6 +17,7 @@ PAGE = (f"<!doctype html><meta charset=utf-8><title>{TITLE}</title><body style='
 <script>const L=(k,v)=>fetch('/log',{method:'POST',body:JSON.stringify([k,v])});let s=0,c=0;
 addEventListener('scroll',()=>{clearTimeout(s);s=setTimeout(()=>L('scroll',Math.round(scrollY)),120)});
 addEventListener('click',e=>L('click',e.detail));addEventListener('auxclick',e=>L('aux',e.button));
+addEventListener('pointerdown',e=>{if(e.pointerType=='pen')L('down',e.pressure)},{passive:true});
 addEventListener('contextmenu',e=>{e.preventDefault();L('menu',1)});
 document.addEventListener('selectionchange',()=>{clearTimeout(c);c=setTimeout(()=>L('selected',String(getSelection())),150)});L('ready',1)</script>""").encode()
 log, failed = [], 0
@@ -43,7 +45,7 @@ run = os.environ["XDG_RUNTIME_DIR"]
 box, profile = tempfile.mkdtemp(prefix="t5", dir=run), tempfile.mkdtemp()   # socket paths must stay short
 os.symlink(run + "/hypr", box + "/hypr"); os.makedirs(box + "/t5050"); open(box + "/t5050/config.toml", "w").write('[screen]\noutput = "focused"\n')
 os.mkfifo(box + "/tablet"); pipe = os.open(box + "/tablet", os.O_RDWR)
-driver = subprocess.Popen([root + "/target/debug/t5050d"], env=dict(os.environ, XDG_RUNTIME_DIR=box, XDG_CONFIG_HOME=box, XDG_STATE_HOME=box, T5050_DEVICE=box + "/tablet"))
+driver = subprocess.Popen([os.environ.get("T5050D", root + "/target/debug/t5050d")], env=dict(os.environ, XDG_RUNTIME_DIR=box, XDG_CONFIG_HOME=box, XDG_STATE_HOME=box, T5050_DEVICE=box + "/tablet"))
 url = f"http://127.0.0.1:{server.server_port}/"
 args = ["--no-remote", "--profile", profile, url] if "zen" in browser or "firefox" in browser else [f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", f"--app={url}"]
 window = subprocess.Popen([browser, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -72,6 +74,21 @@ try:
     over(x, y(.4))
     for _ in range(95): report(0x11, x, y(.4), 300)
     report(0x10, x, y(.4)); check("holding still opens the menu", lambda s: ("menu", 1) in s)
+
+    # Now as a pen that draws, for someone who sometimes presses very hard.
+    open(box + "/t5050/config.toml", "w").write('[screen]\noutput = "focused"\n[touch]\nmode = "never"\n')
+    driver.send_signal(signal.SIGHUP); time.sleep(.3); over(x, y(.5))
+    for peak in [7000, 300, 500, 6500, 400, 350, 8000, 450, 300, 7500, 400, 500]:
+        for i in range(16): report(0x11, x + i * 3, y(.5), int(peak * (1 - abs(i - 8) / 9)))
+        report(0x10, x + 48, y(.5))
+    time.sleep(.5); log.clear(); felt = {}
+    for force in (6, 12, 25, 50, 100, 200, 400):
+        over(x, y(.45))
+        for i in range(10): report(0x11, x + i * 4, y(.45), force)
+        report(0x10, x + 40, y(.45)); time.sleep(.3)
+        felt[force] = [v for k, v in log if k == "down"]; log.clear()
+    print("    raw touch force and what the app felt:", {k: round(v[0], 3) if v else "nothing" for k, v in felt.items()})
+    check("the lightest touches draw", lambda _: all(felt.values()), 0)
 finally:
     os.write(pipe, bytes([1] + [0] * 9)); time.sleep(.1); driver.terminate(); window.terminate(); driver.wait(5)
     try: window.wait(5)

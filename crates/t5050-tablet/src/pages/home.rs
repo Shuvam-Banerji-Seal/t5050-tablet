@@ -63,11 +63,15 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
         if is_dial(c) && c != Control::DialPress { scene.second.set(is_second(c)); }
         let second = scene.second.get();
         callouts.show_only(|c| !matches!(c, Control::DialClockwise | Control::DialCounter) && !is_second(c) || is_dial(c) && c != Control::DialPress && is_second(c) == second);
-        callouts.label(|c| app.action(c), c);
+        callouts.label(|c| app.action(c), |c| app.hold(c).0, c);
         picture.queue_draw();
         if !rebuild { return; }
         let hint = if is_dial(c) && c != Control::DialPress { "The dial has two sets of actions. Set its button to “Switch the dial” to change between them." } else { "Press a button on the tablet, or click one above, to pick it." };
-        editor.set_child(Some(&action_rows::build(&app, c, &c.title(), hint)));
+        let groups = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24).build();
+        groups.append(&action_rows::build(&app, c, false, &c.title(), hint));
+        if c.can_hold() { groups.append(&action_rows::build(&app, c, true, "When held down", "Something else to do when it is held for a third of a second. With this set, the first action waits until you let go.")); }
+        else { groups.append(&scroll_speed(&app)); }
+        editor.set_child(Some(&groups));
     }));
     callouts.connect_clicked(glib::clone!(#[strong] show, move |c| show(c, true)));
     let click = gtk::GestureClick::new();
@@ -137,6 +141,17 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     page.append(&callouts.widget);
     page.append(&below);
     gtk::ScrolledWindow::builder().child(&page).hscrollbar_policy(gtk::PolicyType::Never).build().upcast()
+}
+
+fn scroll_speed(app: &Rc<App>) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::new();
+    let row = adw::SpinRow::with_range(1.0, 20.0, 1.0);
+    row.set_title("Scroll speed");
+    row.set_subtitle("Steps for each click of the dial, when it scrolls");
+    row.set_value(app.config().dial.scroll_steps.into());
+    row.connect_value_notify(glib::clone!(#[strong] app, move |r| { let v = r.value() as i32; app.edit(|c| c.dial.scroll_steps = v); }));
+    group.add(&row);
+    group
 }
 
 /// Shows what the tablet is doing. While this page is in front, pressing a control picks it.

@@ -17,6 +17,8 @@ use crate::protocol::{HEIGHT_MM, WIDTH_MM};
 pub struct Config {
     /// Top to bottom.
     pub buttons: [String; 8],
+    /// What `button1` to `button8` and `dial_press` do when held down instead of pressed.
+    pub hold: BTreeMap<String, String>,
     pub dial: Dial,
     pub pen: PenConfig,
     pub pressure: Pressure,
@@ -36,6 +38,8 @@ pub struct Dial {
     /// Used after switching the dial.
     pub second_clockwise: String,
     pub second_counterclockwise: String,
+    /// How many steps one click of the dial scrolls.
+    pub scroll_steps: i32,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -83,6 +87,8 @@ pub struct Touch {
     /// Window classes where the pen draws. `*` at the end matches any ending,
     /// and `title:` looks for text in the window title instead.
     pub drawing_apps: Vec<String>,
+    /// Holding the pen still for this many milliseconds right-clicks. 0 turns it off.
+    pub hold_ms: u32,
 }
 impl Touch {
     /// Whether the pen should draw in this window.
@@ -105,6 +111,8 @@ pub struct Screen {
     /// `desktop` leaves it to the desktop's own settings. On Hyprland it can
     /// also be `focused`, `all`, or a monitor name.
     pub output: String,
+    /// Show a short message when a button switches the dial, the pen or what the tablet covers.
+    pub notices: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -117,14 +125,14 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             buttons: ["ctrl+z", "ctrl+shift+z", "b", "e", "space", "ctrl", "shift", "ctrl+s"].map(String::from),
-            dial: Dial::default(), pen: PenConfig::default(), pressure: Pressure::default(), touch: Touch::default(),
+            hold: BTreeMap::new(), dial: Dial::default(), pen: PenConfig::default(), pressure: Pressure::default(), touch: Touch::default(),
             area: Area::default(), screen: Screen::default(), device: Device::default(), apps: vec![],
         }
     }
 }
 impl Default for Dial {
     fn default() -> Self { 
-        Dial { press: "dial:switch".into(), clockwise: "ctrl+equal".into(), counterclockwise: "ctrl+minus".into(), second_clockwise: "scroll:down".into(), second_counterclockwise: "scroll:up".into() }
+        Dial { press: "dial:switch".into(), clockwise: "ctrl+equal".into(), counterclockwise: "ctrl+minus".into(), second_clockwise: "scroll:down".into(), second_counterclockwise: "scroll:up".into(), scroll_steps: 1 }
     }
 }
 impl Default for PenConfig {
@@ -138,14 +146,14 @@ impl Default for Touch {
         let apps = ["krita", "org.kde.krita", "gimp*", "org.gimp.*", "inkscape", "org.inkscape.*", "xournalpp", "com.github.xournalpp.*", "com.github.flxzt.rnote",
             "blender*", "org.blender.*", "mypaint", "org.mypaint.*", "drawpile", "net.drawpile.*", "openboard", "org.kde.kolourpaint", "pinta", "com.github.pintaproject.*",
             "opentoonz", "aseprite", "io.github.shuvam_banerji_seal.t5050tablet", "title:excalidraw", "title:tldraw", "title:photopea"];
-        Touch { mode: TouchMode::Auto, drawing_apps: apps.map(String::from).to_vec() }
+        Touch { mode: TouchMode::Auto, drawing_apps: apps.map(String::from).to_vec(), hold_ms: 600 }
     }
 }
 impl Default for Area {
     fn default() -> Self { Area { x: 0.0, y: 0.0, width: WIDTH_MM, height: HEIGHT_MM, rotation: 0 } }
 }
 impl Default for Screen {
-    fn default() -> Self { Screen { output: "desktop".into() } }
+    fn default() -> Self { Screen { output: "desktop".into(), notices: true } }
 }
 
 impl Config {
@@ -187,6 +195,14 @@ impl Config {
         }
     }
 
+    /// What holding a control down does in one app, and whether the app has its own.
+    pub fn hold_in(&self, app: Option<usize>, c: Control) -> (Action, bool) {
+        if !c.can_hold() { return (Action::Nothing, false); }
+        let own = app.and_then(|i| self.apps.get(i)?.shortcuts.get(&format!("hold_{}", c.key())));
+        let text = own.or_else(|| self.hold.get(c.key())).map_or("", String::as_str);
+        (Action::parse(text).unwrap_or_default(), own.is_some())
+    }
+
     /// Reads the file. A missing file gives the defaults.
     pub fn load(path: &Path) -> Result<Config, String> {
         let text = match fs::read_to_string(path) {
@@ -197,8 +213,12 @@ impl Config {
         let mut c: Config = toml::from_str(&text).map_err(|e| format!("{}: {}", path.display(), e.message()))?;
         c.sanitise();
         for control in Control::ALL { Action::parse(c.text(control)).map_err(|e| format!("{}: {e}", control.title()))?; }
+        for (key, text) in &c.hold {
+            if !Control::ALL.iter().any(|c| c.can_hold() && c.key() == key) { return Err(format!("hold: there is no button called “{key}”")); }
+            Action::parse(text).map_err(|e| format!("hold, {key}: {e}"))?;
+        }
         for a in &c.apps { for (key, text) in &a.shortcuts {
-            if !Control::ALL.iter().any(|c| c.key() == key) { return Err(format!("{}: there is no control called “{key}”", a.app)); }
+            if !Control::ALL.iter().any(|c| c.key() == key || c.can_hold() && key.strip_prefix("hold_") == Some(c.key())) { return Err(format!("{}: there is no control called “{key}”", a.app)); }
             Action::parse(text).map_err(|e| format!("{}, {key}: {e}", a.app))?;
         } }
         if !is_monitor_name(&c.screen.output) {
@@ -222,6 +242,8 @@ impl Config {
         fix(&mut a.y, 0.0, HEIGHT_MM - a.height, 0.0);
         if !matches!(a.rotation, 0 | 90 | 180 | 270) { a.rotation = 0; }
         fix(&mut self.pen.smoothing, 0.0, 1.0, 0.0);
+        self.dial.scroll_steps = self.dial.scroll_steps.clamp(1, 20);
+        if self.touch.hold_ms != 0 { self.touch.hold_ms = self.touch.hold_ms.clamp(200, 3000); }
         let p = &mut self.pressure;
         if let Some(s) = p.softness.take().filter(|s| s.is_finite() && *s != 0.0) && p.curve == curve::straight() { p.curve = curve::from_softness(s); }
         curve::tidy(&mut p.curve);

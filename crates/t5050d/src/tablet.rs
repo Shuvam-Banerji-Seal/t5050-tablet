@@ -25,7 +25,7 @@ impl Output for Virtual {
         if let Err(e) = d[device as usize].send(events) { self.failed = Some(e); }
     }
     fn run(&mut self, command: &str) {
-        match process::Command::new("sh").args(["-c", command]).stdin(Stdio::null()).spawn() {
+        match process::Command::new("sh").args(["-c", command]).env_remove("NOTIFY_SOCKET").env_remove("WATCHDOG_USEC").env_remove("WATCHDOG_PID").stdin(Stdio::null()).spawn() {
             // Wait for it elsewhere, so that it doesn't linger as a zombie.
             Ok(mut child) => { std::thread::spawn(move || child.wait()); }
             Err(e) => eprintln!("could not run “{command}”: {e}"),

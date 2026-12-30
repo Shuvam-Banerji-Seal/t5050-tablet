@@ -1,6 +1,7 @@
 //! What a button does, written in the config file as short text:
 //! `ctrl+z`, `scroll:up`, `mouse:middle`, `eraser`, `monitor:next`,
-//! `cover:switch`, `pen:switch`, `dial:switch`, `run:krita`, or empty.
+//! `cover:switch`, `pen:switch`, `dial:switch`,
+//! `pen:precise`, `pen:straight`, `run:krita`, or empty.
 use std::fmt;
 
 /// Key names and their Linux input codes. Letters, digits and F-keys are
@@ -70,6 +71,10 @@ pub enum Action {
     SwitchCover,
     /// Makes the pen draw where it would scroll, or the other way round, until pressed again.
     SwitchPen,
+    /// Slows the pen down for detail while held.
+    Precise,
+    /// Keeps the line straight while held: across, up, or halfway between.
+    Straight,
     /// Changes the dial between its two sets of actions, such as zooming and scrolling.
     SwitchDial,
     Run(String),
@@ -90,6 +95,8 @@ impl Action {
             "cover:switch" => Action::SwitchCover,
             "pen:switch" => Action::SwitchPen,
             "dial:switch" => Action::SwitchDial,
+            "pen:precise" => Action::Precise,
+            "pen:straight" => Action::Straight,
             "scroll:up" => Action::Scroll(Direction::Up),
             "scroll:down" => Action::Scroll(Direction::Down),
             "scroll:left" => Action::Scroll(Direction::Left),
@@ -119,6 +126,8 @@ impl Action {
             Action::SwitchCover => "Window or all".into(),
             Action::SwitchPen => "Draw or scroll".into(),
             Action::SwitchDial => "Switch dial".into(),
+            Action::Precise => "Fine detail".into(),
+            Action::Straight => "Straight line".into(),
             Action::Scroll(d) => format!("Scroll {}", format!("{d:?}").to_lowercase()),
             Action::Mouse(c) => format!("{c:?} click"),
             Action::Run(cmd) => cmd.clone(),
@@ -147,6 +156,8 @@ impl fmt::Display for Action {
             Action::SwitchCover => f.write_str("cover:switch"),
             Action::SwitchPen => f.write_str("pen:switch"),
             Action::SwitchDial => f.write_str("dial:switch"),
+            Action::Precise => f.write_str("pen:precise"),
+            Action::Straight => f.write_str("pen:straight"),
             Action::Scroll(d) => write!(f, "scroll:{}", format!("{d:?}").to_lowercase()),
             Action::Mouse(c) => write!(f, "mouse:{}", format!("{c:?}").to_lowercase()),
             Action::Run(cmd) => write!(f, "run:{cmd}"),
@@ -177,7 +188,7 @@ mod tests {
     }
     #[test]
     fn actions_round_trip() {
-        for s in ["", "ctrl+shift+z", "scroll:up", "scroll:left", "mouse:middle", "mouse:forward", "eraser", "monitor:next", "cover:switch", "pen:switch", "dial:switch", "run:notify-send Hi There"] {
+        for s in ["", "ctrl+shift+z", "scroll:up", "scroll:left", "mouse:middle", "mouse:forward", "eraser", "monitor:next", "cover:switch", "pen:switch", "dial:switch", "pen:precise", "pen:straight", "run:notify-send Hi There"] {
             assert_eq!(Action::parse(s).unwrap().to_string(), s);
         }
         assert_eq!(Action::parse(" Ctrl + Z ").unwrap().label(), "Ctrl+Z");

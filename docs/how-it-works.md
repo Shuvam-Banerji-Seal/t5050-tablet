@@ -33,7 +33,13 @@ The code for this is in [`protocol.rs`](../crates/t5050-core/src/protocol.rs), w
 
 ## Pressure
 
-Most people use only a small part of the pen's range. The driver remembers how hard your last 40 strokes were and puts full pressure a little above what is usual for you, so one accidental jab changes nothing. It only adjusts between strokes, never during one.
+Most people use only a small part of the pen's range. The driver remembers how hard your last 40 strokes were and scales the range so that a usual stroke reaches half pressure. Very hard presses now and then change nothing. It only adjusts between strokes, never during one.
+
+Input libraries ignore a pen until it reaches 5% of the scale, but then follow it down to 1%. So when you touch the tablet lightly, the driver first reports a short nudge just past 5% and then the true value.
+
+## Steadying
+
+"Steady my hand" draws the weighted average of where the pen was during the last moment, up to 0.28 seconds or 3 mm. A tremor swings to both sides several times in that stretch and cancels out, while the shape of the line survives. When you lift the pen, the driver draws the part that still trails behind. The pressure goes through the same filter, so thick and thin stay in their places.
 
 ## Permissions
 

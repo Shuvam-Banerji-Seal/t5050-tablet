@@ -1,5 +1,5 @@
 //! Runs the real driver against a pipe that plays the tablet's part.
-use std::{fs, io::{BufRead, BufReader, Write}, os::unix::net::UnixStream, path::PathBuf, process::{Child, Command, Stdio}, thread::sleep, time::{Duration, Instant}};
+use std::{fs, io::{BufRead, BufReader, Read, Write}, os::unix::net::{UnixListener, UnixStream}, path::PathBuf, process::{Child, Command, Stdio}, thread::sleep, time::{Duration, Instant}};
 use t5050_core::ipc::{Cover, Status};
 
 struct Rig { dir: PathBuf, child: Child, tablet: fs::File, lines: BufReader<UnixStream>, stream: UnixStream }
@@ -11,13 +11,12 @@ impl Rig {
         fs::create_dir_all(dir.join("t5050")).unwrap();
         fs::write(dir.join("t5050/config.toml"), config).unwrap();
         prepare(&dir);
-        let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
         let fifo = dir.join("tablet");
         assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
         // Read and write, so that opening does not wait for the driver.
         let tablet = fs::OpenOptions::new().read(true).write(true).open(&fifo).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_t5050d"))
-            .env("T5050_DEVICE", &fifo).env("T5050_DRY_RUN", "1").env("PATH", path).env("XDG_RUNTIME_DIR", &dir).env("XDG_CONFIG_HOME", &dir).env("XDG_STATE_HOME", &dir)
+            .env("T5050_DEVICE", &fifo).env("T5050_DRY_RUN", "1").env("XDG_RUNTIME_DIR", &dir).env("XDG_CONFIG_HOME", &dir).env("XDG_STATE_HOME", &dir)
             .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let start = Instant::now();
         let stream = loop {
@@ -51,14 +50,30 @@ fn aim(output: &str) -> String {
 fn aim_at(x: i32, y: i32, w: i32, h: i32) -> String {
     format!("eval hl.device({{ name = \"t5050-pen\", output = \"\", region_position = {{ {x}, {y} }}, region_size = {{ {w}, {h} }}, absolute_region_position = true }})")
 }
-/// Stands in for hyprctl: answers questions from files, and notes and accepts everything else.
-fn fake_hyprctl(dir: &std::path::Path, monitors: &str, window: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let d = dir.display();
+/// Stands in for Hyprland: answers questions from files, and notes and accepts everything else.
+/// Gives back the socket for its events.
+fn fake_hyprland(dir: &std::path::Path, monitors: &str, window: &str) -> UnixListener {
+    let sockets = dir.join("hypr/sig");
+    fs::create_dir_all(&sockets).unwrap();
     fs::write(dir.join("monitors"), monitors).unwrap();
     fs::write(dir.join("window"), window).unwrap();
-    fs::write(dir.join("hyprctl"), format!("#!/bin/sh\nshift 2\ncase $1 in monitors) cat {d}/monitors;; activewindow) cat {d}/window;; getoption) echo '{{}}';; notify) echo ok;; *) echo \"$*\" >> {d}/asked; echo ok;; esac\n")).unwrap();
-    fs::set_permissions(dir.join("hyprctl"), fs::Permissions::from_mode(0o755)).unwrap();
+    let requests = UnixListener::bind(sockets.join(".socket.sock")).unwrap();
+    let dir = dir.to_path_buf();
+    std::thread::spawn(move || for stream in requests.incoming() {
+        let mut stream = stream.unwrap();
+        let mut buf = [0; 4096];
+        let n = stream.read(&mut buf).unwrap();
+        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+        let answer = match request.as_str() {
+            "j/monitors" => fs::read_to_string(dir.join("monitors")).unwrap(),
+            "j/activewindow" => fs::read_to_string(dir.join("window")).unwrap(),
+            r if r.starts_with("j/") => "{}".into(),
+            r if r.starts_with("/notify") => { let mut f = fs::OpenOptions::new().create(true).append(true).open(dir.join("said")).unwrap(); writeln!(f, "{r}").unwrap(); "ok".into() }
+            r => { let mut f = fs::OpenOptions::new().create(true).append(true).open(dir.join("asked")).unwrap(); writeln!(f, "{}", r.trim_start_matches('/')).unwrap(); "ok".into() }
+        };
+        stream.write_all(answer.as_bytes()).unwrap();
+    });
+    UnixListener::bind(sockets.join(".socket2.sock")).unwrap()
 }
 impl Drop for Rig {
     fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); let _ = fs::remove_dir_all(&self.dir); }
@@ -100,10 +115,10 @@ fn learns_and_forgets_how_hard_you_press() {
     r.report("01 10 1d 18 68 11 00 00 00 00");
     r.report("01 00 1d 18 68 11 00 00 00 00");
     r.until("one stroke", |s| s.strokes == 1);
-    assert_eq!(fs::read_to_string(r.dir.join("t5050/presses")).unwrap(), "2048");
+    assert_eq!(fs::read_to_string(r.dir.join("t5050/strokes")).unwrap(), "2048");
     r.command("\"forget_presses\"");
     r.until("forgotten", |s| s.strokes == 0);
-    assert_eq!(fs::read_to_string(r.dir.join("t5050/presses")).unwrap(), "");
+    assert_eq!(fs::read_to_string(r.dir.join("t5050/strokes")).unwrap(), "");
 }
 #[test]
 fn runs_commands_unless_paused() {
@@ -123,14 +138,10 @@ fn runs_commands_unless_paused() {
 }
 #[test]
 fn tells_hyprland_the_monitor_once_it_starts_and_after_reloads() {
-    use std::os::unix::net::UnixListener;
-    let mut r = Rig::with("hypr", "[screen]\noutput = \"focused\"\n", |dir| {
-        fake_hyprctl(dir, "[]", "{}");
-    });
+    let mut r = Rig::new("hypr", "[screen]\noutput = \"focused\"\n");
     r.until("ready", |s| s.problem.is_none());
     sleep(Duration::from_millis(100));
-    fs::create_dir_all(r.dir.join("hypr/sig")).unwrap();
-    let events = UnixListener::bind(r.dir.join("hypr/sig/.socket2.sock")).unwrap();
+    let events = fake_hyprland(&r.dir, "[]", "{}");
     let asked = |n: usize| {
         let start = Instant::now();
         loop {
@@ -150,14 +161,11 @@ fn tells_hyprland_the_monitor_once_it_starts_and_after_reloads() {
 }
 #[test]
 fn a_pen_button_moves_the_pen_to_the_next_monitor() {
-    use std::os::unix::net::UnixListener;
     // The right-hand monitor comes first in Hyprland's list, and the mirror doesn't count.
     let monitors = r#"[{"name":"DP-1","x":1920,"y":0,"width":1920,"height":1080,"focused":false,"mirrorOf":"none"},{"name":"HDMI-A-1","x":0,"y":0,"width":1920,"height":1080,"focused":false,"mirrorOf":"DP-1"},{"name":"eDP-1","x":0,"y":0,"width":1920,"height":1200,"focused":true,"mirrorOf":"none"}]"#;
     let mut events = None;
     let mut r = Rig::with("next", "[screen]\noutput = \"eDP-1\"\n[pen]\nfar = \"monitor:next\"\n", |dir| {
-        fs::create_dir_all(dir.join("hypr/sig")).unwrap();
-        events = Some(UnixListener::bind(dir.join("hypr/sig/.socket2.sock")).unwrap());
-        fake_hyprctl(dir, monitors, "{}");
+        events = Some(fake_hyprland(dir, monitors, "{}"));
     });
     r.until("ready", |s| s.problem.is_none());
     for _ in 0..2 {
@@ -172,12 +180,9 @@ fn a_pen_button_moves_the_pen_to_the_next_monitor() {
 }
 #[test]
 fn a_button_switches_between_the_window_and_all_monitors() {
-    use std::os::unix::net::UnixListener;
     let mut events = None;
     let mut r = Rig::with("cover", "buttons = [\"cover:switch\", \"monitor:next\", \"\", \"\", \"\", \"\", \"\", \"\"]\n[screen]\noutput = \"focused\"\n", |dir| {
-        fs::create_dir_all(dir.join("hypr/sig")).unwrap();
-        events = Some(UnixListener::bind(dir.join("hypr/sig/.socket2.sock")).unwrap());
-        fake_hyprctl(dir, r#"[{"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,"focused":true}]"#, r#"{"class":"krita","title":"","at":[100,50],"size":[800,600]}"#);
+        events = Some(fake_hyprland(dir, r#"[{"name":"DP-1","x":0,"y":0,"width":1920,"height":1080,"focused":true}]"#, r#"{"class":"krita","title":"","at":[100,50],"size":[800,600]}"#));
     });
     r.until("ready", |s| s.problem.is_none());
     let (mut hyprland, _) = events.as_ref().unwrap().accept().unwrap();
@@ -223,12 +228,9 @@ fn a_button_switches_between_the_window_and_all_monitors() {
 }
 #[test]
 fn the_pen_draws_or_scrolls_depending_on_the_window() {
-    use std::os::unix::net::UnixListener;
     let mut events = None;
     let mut r = Rig::with("touch", "[dial]\npress = \"pen:switch\"\n", |dir| {
-        fs::create_dir_all(dir.join("hypr/sig")).unwrap();
-        events = Some(UnixListener::bind(dir.join("hypr/sig/.socket2.sock")).unwrap());
-        fake_hyprctl(dir, "[]", r#"{"class":"zen","title":"Wikipedia"}"#);
+        events = Some(fake_hyprland(dir, "[]", r#"{"class":"zen","title":"Wikipedia"}"#));
     });
     r.until("ready", |s| s.problem.is_none());
     let (mut hyprland, _) = events.as_ref().unwrap().accept().unwrap();
@@ -250,6 +252,40 @@ fn the_pen_draws_or_scrolls_depending_on_the_window() {
     r.report("04 00 00 01 00 00 00 00"); r.report("04 00 00 00 00 00 00 00");
     hover(&mut r, 5);
     r.until("a finger after switching by hand", |s| s.finger && s.pen.x == 0x1805);
+}
+#[test]
+fn says_what_changed_and_holds_do_something_else() {
+    let mut events = None;
+    let mut r = Rig::with("hold", "[hold]\ndial_press = \"pen:switch\"\n", |dir| { events = Some(fake_hyprland(dir, "[]", r#"{"class":"krita","title":""}"#)); });
+    r.until("ready", |s| s.problem.is_none());
+    sleep(Duration::from_millis(100));
+    r.report("04 00 00 01 00 00 00 00"); r.report("04 00 00 00 00 00 00 00");
+    r.until("the dial's other set", |s| s.second_dial);
+    // Held, with no further reports from the tablet until it is let go.
+    r.report("04 00 00 01 00 00 00 00");
+    sleep(Duration::from_millis(500));
+    let said = fs::read_to_string(r.dir.join("said")).unwrap();
+    assert_eq!(said, "/notify -1 1500 0 Dial: Scroll down\n/notify -1 1500 0 Pen scrolls\n");
+    r.report("04 00 00 00 00 00 00 00");
+    r.report("01 10 1d 18 68 11 00 00 00 00");
+    assert!(r.until("a finger", |s| s.pen.near).finger);
+}
+#[test]
+fn tells_systemd_that_it_is_alive() {
+    let dir = std::env::temp_dir().join(format!("t5050-{}-notify", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let systemd = std::os::unix::net::UnixDatagram::bind(dir.join("notify")).unwrap();
+    systemd.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_t5050d")).env("NOTIFY_SOCKET", dir.join("notify")).env("T5050_DRY_RUN", "1").env("T5050_DEVICE", dir.join("none"))
+        .env("XDG_RUNTIME_DIR", &dir).env("XDG_CONFIG_HOME", &dir).env("XDG_STATE_HOME", &dir).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let mut heard = vec![];
+    while !heard.iter().any(|h| h == "WATCHDOG=1") {
+        let mut buf = [0; 256];
+        let n = systemd.recv(&mut buf).expect("no sign of life");
+        heard.push(String::from_utf8_lossy(&buf[..n]).to_string());
+    }
+    let _ = child.kill(); let _ = child.wait(); let _ = fs::remove_dir_all(&dir);
+    assert_eq!(heard[0], "READY=1");
 }
 #[test]
 fn a_second_copy_refuses_to_start() {

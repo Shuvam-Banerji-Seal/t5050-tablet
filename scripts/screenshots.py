@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Takes the pictures in docs/screenshots, except try-it.png, which needs a real
+"""Takes the pictures in docs/screenshots, except try-it.png and steady.png, which need a real
 desktop. See rig.py for what it needs.
 
 Usage: scripts/screenshots.py [folder]
@@ -53,7 +53,7 @@ def pen(theme, name):
 
 def pressure():
     with Rig(settings=CURVE, page="pen") as rig:
-        rig.move(520, 600); rig.scroll(9)
+        rig.move(520, 600); rig.scroll(12)
         for _ in range(6): rig.pen(.5, .5, 470)
         frame(rig, "pressure")
 
@@ -62,9 +62,13 @@ def area():
         for _ in range(6): rig.pen(.62, .34)
         frame(rig, "area")
 
+def driver():
+    # The service belongs to the real desktop, so this only pretends to have one.
+    with Rig(page="driver", service=True) as rig: frame(rig, "driver")
+
 
 os.makedirs(out, exist_ok=True)
-jobs = [(buttons, "light", "buttons"), (buttons, "dark", "buttons-dark"), (per_app,), (pen, "light", "pen"), (pen, "dark", "pen-dark"), (pressure,), (area,)]
+jobs = [(buttons, "light", "buttons"), (buttons, "dark", "buttons-dark"), (per_app,), (pen, "light", "pen"), (pen, "dark", "pen-dark"), (pressure,), (area,), (driver,)]
 with ThreadPoolExecutor(4) as pool:
     for job in [pool.submit(f, *args) for f, *args in jobs]: job.result()
 print("\n".join(sorted(os.listdir(out))))

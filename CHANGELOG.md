@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.3.0 (2026-12-31)
+
+### Fixed
+
+- Light touches draw. Input libraries ignore a pen until it is pressed to 5% of the scale, and the driver now accounts for that. Before, it could take a firm press to draw at all.
+- Pressure is learned from your usual strokes instead of the hardest ones, which could leave normal strokes too faint to register.
+- "Steady my hand" no longer slows down pointing and scrolling.
+
+### New
+
+- "Steady my hand" removes nearly all trembling at full strength, keeps the shape of small letters, and ends lines where you lift the pen.
+- Buttons can do something else when held down, such as undo on a button that does another thing when pressed.
+- Actions to slow the pen for detail and to draw straight lines, while a button is held.
+- "Line up the corners" fits the tablet area to the printed marks with two touches.
+- A Driver page: start at login, start again by itself, restart, repair access, copy a report, and save or load settings.
+- Scroll speed for the dial, and how long to hold the pen still for a right click.
+- Short messages on the screen when a button switches the dial or the pen. (Hyprland)
+
+### Better
+
+- If the driver ever stops or freezes, systemd starts it again.
+- Talks to Hyprland directly, which is faster and can't hold up the pen.
+
 ## 1.2.0 (2026-12-29)
 
 - A button can switch the tablet between covering just the focused window and covering all monitors. In window mode it follows the window you focus, move or resize. (Hyprland)

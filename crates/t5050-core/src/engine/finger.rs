@@ -17,7 +17,6 @@ pub(super) enum Contact {
 }
 /// Moving further than this turns a tap into a drag: 1.5 mm, in tablet units.
 const SLOP: f64 = 106.0;
-pub(super) const LONG_PRESS: Duration = Duration::from_millis(600);
 
 impl Engine {
     /// The pen as a finger: tap to click, drag to scroll, hold for a right click,
@@ -44,7 +43,7 @@ impl Engine {
             self.lift(out);
             return;
         }
-        let (x, y) = self.position(&pen, now);
+        let (x, y) = self.place(&pen);
         let r = self.mapping.pen;
         let at = (r.x + x / f64::from(MAX_X) * r.w, r.y + y / f64::from(MAX_Y) * r.h);
         match self.contact {
@@ -71,7 +70,7 @@ impl Engine {
                         (EV_KEY, BTN_TOUCH, 1), (EV_ABS, ABS_X, sx), (EV_ABS, ABS_Y, sy)]);
                     out.emit(Device::Finger, &[(EV_ABS, ABS_MT_X, x), (EV_ABS, ABS_MT_Y, y), (EV_ABS, ABS_X, x), (EV_ABS, ABS_Y, y)]);
                     self.contact = Contact::Scrolling { screen };
-                } else if now.duration_since(since) >= LONG_PRESS {
+                } else if self.config.touch.hold_ms > 0 && now.duration_since(since) >= Duration::from_millis(self.config.touch.hold_ms.into()) {
                     self.click(BTN_LEFT + 1, out);
                     self.contact = Contact::Done;
                 }

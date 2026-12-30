@@ -2,8 +2,8 @@
 use crate::{art::{Look, Tablet}, state::{App, drawing, ink}};
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use std::{cell::Cell, rc::Rc};
-use t5050_core::{config::Area, protocol::{HEIGHT_MM, WIDTH_MM}};
+use std::{cell::{Cell, RefCell}, rc::Rc};
+use t5050_core::{config::Area, protocol::{HEIGHT_MM, MAX_X, MAX_Y, WIDTH_MM}};
 
 const TURNS: [(u16, &str); 4] = [(0, "Not turned"), (180, "Upside down, for left-handed use"), (90, "A quarter turn clockwise"), (270, "A quarter turn counter-clockwise")];
 
@@ -47,7 +47,7 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
         let text = format!("{:.0} × {:.0} mm", area.width, area.height);
         if let Ok(e) = cr.text_extents(&text) { cr.move_to(x + (aw - e.width()) / 2.0, y + (ah + e.height()) / 2.0); let _ = cr.show_text(&text); }
         if s.pen.near {
-            cr.arc(ox + f64::from(s.pen.x) / f64::from(t5050_core::protocol::MAX_X) * fw, oy + f64::from(s.pen.y) / f64::from(t5050_core::protocol::MAX_Y) * fh, 5.0, 0.0, std::f64::consts::TAU);
+            cr.arc(ox + f64::from(s.pen.x) / f64::from(MAX_X) * fw, oy + f64::from(s.pen.y) / f64::from(MAX_Y) * fh, 5.0, 0.0, std::f64::consts::TAU);
             let _ = cr.fill();
         }
     }));
@@ -70,6 +70,9 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     let presets = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).build();
     let whole = gtk::Button::builder().label("Use the whole tablet").css_classes(["pill"]).build();
     let shape = gtk::Button::builder().label("Match the screen's shape").css_classes(["pill"]).tooltip_text("Circles stay round instead of being stretched").build();
+    let corners = gtk::Button::builder().label("Line up the corners…").css_classes(["pill"]).tooltip_text("Touch the printed marks, so the cursor reaches the screen's edges exactly there").build();
+    corners.connect_clicked(glib::clone!(#[strong] app, move |b| line_up(&app, b)));
+    presets.append(&corners);
     presets.append(&whole);
     presets.append(&shape);
     let presets_group = adw::PreferencesGroup::new();
@@ -130,6 +133,58 @@ pub fn build(app: &Rc<App>) -> gtk::Widget {
     page.upcast()
 }
 
+/// The area between two opposite corners, given in raw pen positions. None if they are too close together.
+fn between(a: (i32, i32), b: (i32, i32), rotation: u16) -> Option<Area> {
+    let mm = |v: i32, max: i32, size: f64| f64::from(v) / f64::from(max) * size;
+    let (x1, x2) = (mm(a.0.min(b.0), MAX_X, WIDTH_MM), mm(a.0.max(b.0), MAX_X, WIDTH_MM));
+    let (y1, y2) = (mm(a.1.min(b.1), MAX_Y, HEIGHT_MM), mm(a.1.max(b.1), MAX_Y, HEIGHT_MM));
+    (x2 - x1 > 60.0 && y2 - y1 > 40.0).then_some(Area { x: x1, y: y1, width: x2 - x1, height: y2 - y1, rotation })
+}
+
+/// Asks for a touch on two corner marks and fits the area between them.
+fn line_up(app: &Rc<App>, parent: &impl IsA<gtk::Widget>) {
+    let dialog = adw::AlertDialog::new(Some("Touch the top left mark"), Some("Hold the pen on the small corner mark printed on the tablet, then lift it."));
+    dialog.add_responses(&[("cancel", "Cancel")]);
+    let seen: Rc<RefCell<Vec<(i32, i32)>>> = Rc::default();
+    let first = Rc::new(Cell::new(None));
+    let open = Rc::new(Cell::new(true));
+    glib::timeout_add_local(std::time::Duration::from_millis(16), glib::clone!(#[strong] app, #[strong] open, #[weak] dialog, #[upgrade_or] glib::ControlFlow::Break, move || {
+        if !open.get() { return glib::ControlFlow::Break; }
+        let pen = app.status().pen;
+        if pen.tip { seen.borrow_mut().push((pen.x, pen.y)); return glib::ControlFlow::Continue; }
+        let mut touch = std::mem::take(&mut *seen.borrow_mut());
+        if touch.len() < 8 { return glib::ControlFlow::Continue; } // brushed past it
+        // The middle of all positions, which ignores the shake of landing and lifting.
+        let middle = touch.len() / 2;
+        touch.sort_by_key(|p| p.0);
+        let x = touch[middle].0;
+        touch.sort_by_key(|p| p.1);
+        let point = (x, touch[middle].1);
+        let Some(a) = first.get() else {
+            first.set(Some(point));
+            dialog.set_heading(Some("Touch the bottom right mark"));
+            return glib::ControlFlow::Continue;
+        };
+        match between(a, point, app.config().area.rotation) {
+            Some(area) => {
+                let before = app.config().area;
+                app.edit(|c| c.area = area);
+                let undo = app.clone();
+                app.toast_with("The corners are lined up", "Undo", move || undo.edit(|c| c.area = before.clone()));
+                dialog.close();
+                glib::ControlFlow::Break
+            }
+            None => {
+                first.set(None);
+                dialog.set_heading(Some("Those were too close together"));
+                dialog.set_body("Start again with the top left mark. Hold the pen on it, then lift it.");
+                glib::ControlFlow::Continue
+            }
+        }
+    }));
+    dialog.choose(Some(parent), gtk::gio::Cancellable::NONE, move |_| open.set(false));
+}
+
 fn screen_group(app: &Rc<App>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("Screen").build();
     if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
@@ -153,6 +208,14 @@ fn screen_group(app: &Rc<App>) -> adw::PreferencesGroup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn corners_give_an_area_in_any_order() {
+        let a = between((17920, 10240), (0, 0), 90).unwrap();
+        assert_eq!((a.x, a.y, a.width, a.height, a.rotation), (0.0, 0.0, WIDTH_MM, HEIGHT_MM, 90));
+        let b = between((200, 100), (17700, 10100), 0).unwrap();
+        assert!((b.x - 2.835).abs() < 0.01 && (b.x + b.width - 250.88).abs() < 0.01);
+        assert_eq!(between((5000, 5000), (5100, 5100), 0), None);
+    }
     #[test]
     fn fitted_areas_match_the_screen_and_stay_on_the_tablet() {
         for (w, h) in [(1920.0, 1080.0), (1920.0, 1200.0), (1080.0, 1920.0), (3440.0, 1440.0)] {

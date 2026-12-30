@@ -6,12 +6,12 @@ use std::{cell::RefCell, rc::Rc};
 use t5050_core::{action::{Action, Click, Direction, MODIFIERS, key_name}, config::Control};
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind { Same, Keys, Click, Scroll, Eraser, Monitor, Cover, SwitchDial, SwitchPen, Run, Nothing }
+enum Kind { Same, Keys, Click, Scroll, Eraser, Monitor, Cover, Precise, Straight, SwitchDial, SwitchPen, Run, Nothing }
 impl Kind {
     fn title(self) -> &'static str {
         match self {
             Kind::Keys => "Keyboard shortcut", Kind::Click => "Mouse click", Kind::Scroll => "Scroll",
-            Kind::Eraser => "Eraser while held", Kind::Monitor => "Switch monitor", Kind::Cover => "Switch between window and all monitors",
+            Kind::Eraser => "Eraser while held", Kind::Monitor => "Switch monitor", Kind::Cover => "Switch between window and all monitors", Kind::Precise => "Slow the pen for detail while held", Kind::Straight => "Straight line while held",
             Kind::SwitchDial => "Switch the dial", Kind::SwitchPen => "Switch between drawing and scrolling", Kind::Same => "Same as everywhere",
             Kind::Run => "Run a command", Kind::Nothing => "Nothing",
         }
@@ -19,7 +19,7 @@ impl Kind {
     fn of(a: &Action) -> Kind {
         match a {
             Action::Keys(_) => Kind::Keys, Action::Mouse(_) => Kind::Click, Action::Scroll(_) => Kind::Scroll,
-            Action::Eraser => Kind::Eraser, Action::NextMonitor => Kind::Monitor, Action::SwitchCover => Kind::Cover, Action::SwitchDial => Kind::SwitchDial, Action::SwitchPen => Kind::SwitchPen,
+            Action::Eraser => Kind::Eraser, Action::NextMonitor => Kind::Monitor, Action::SwitchCover => Kind::Cover, Action::Precise => Kind::Precise, Action::Straight => Kind::Straight, Action::SwitchDial => Kind::SwitchDial, Action::SwitchPen => Kind::SwitchPen,
             Action::Run(_) => Kind::Run, Action::Nothing => Kind::Nothing,
         }
     }
@@ -31,14 +31,16 @@ fn combo(title: &str, options: &[&str], chosen: usize) -> adw::ComboRow {
     adw::ComboRow::builder().title(title).model(&gtk::StringList::new(options)).selected(chosen as u32).build()
 }
 
-pub fn build(app: &Rc<App>, control: Control, title: &str, description: &str) -> adw::PreferencesGroup {
+/// `held` is for what happens when the control is held down instead of pressed.
+pub fn build(app: &Rc<App>, control: Control, held: bool, title: &str, description: &str) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title(title).description(description).build();
     let on_pen = matches!(control, Control::PenNearTip | Control::PenFar);
     let turns = matches!(control, Control::DialClockwise | Control::DialCounter | Control::Dial2Clockwise | Control::Dial2Counter);
-    let (now, own) = app.action(control);
-    let mut kinds = if on_pen { vec![Kind::Click, Kind::Eraser, Kind::Monitor, Kind::Cover, Kind::SwitchPen, Kind::Keys, Kind::Scroll, Kind::SwitchDial, Kind::Run, Kind::Nothing] }
+    let (now, own) = if held { app.hold(control) } else { app.action(control) };
+    let put = move |app: &Rc<App>, action| if held { app.set_hold(control, action) } else { app.set_action(control, action) };
+    let mut kinds = if on_pen { vec![Kind::Click, Kind::Eraser, Kind::Monitor, Kind::Cover, Kind::Precise, Kind::Straight, Kind::SwitchPen, Kind::Keys, Kind::Scroll, Kind::SwitchDial, Kind::Run, Kind::Nothing] }
         else if turns { vec![Kind::Keys, Kind::Scroll, Kind::Click, Kind::Run, Kind::Nothing] }
-        else { vec![Kind::Keys, Kind::Scroll, Kind::Click, Kind::Monitor, Kind::Cover, Kind::SwitchDial, Kind::SwitchPen, Kind::Run, Kind::Nothing] };
+        else { vec![Kind::Keys, Kind::Scroll, Kind::Click, Kind::Monitor, Kind::Cover, Kind::Precise, Kind::Straight, Kind::SwitchDial, Kind::SwitchPen, Kind::Run, Kind::Nothing] };
     if app.editing().is_some() { kinds.insert(0, Kind::Same); }
     let kinds: Rc<[Kind]> = kinds.into();
     let first = if app.editing().is_some() && !own { Kind::Same } else { Kind::of(&now) };
@@ -76,6 +78,7 @@ pub fn build(app: &Rc<App>, control: Control, title: &str, description: &str) ->
             Kind::Monitor => "The focus and the pen move to the next screen",
             Kind::SwitchDial => "Between its two sets of actions, such as zooming and scrolling",
             Kind::SwitchPen => "Until you press it again",
+            Kind::Straight => "Across, up and down, or at 45 degrees, whichever is closest to how you start",
             _ => "",
         });
         let keys = Action::Keys(last.borrow().0.clone());
@@ -91,9 +94,11 @@ pub fn build(app: &Rc<App>, control: Control, title: &str, description: &str) ->
             Kind::Click => Action::Mouse(c),
             Kind::Scroll => Action::Scroll(d),
             Kind::Eraser => Action::Eraser,
-            Kind::Same => { refresh(); return app.set_action(control, None); }
+            Kind::Same => { refresh(); return put(&app, None); }
             Kind::Monitor => Action::NextMonitor,
             Kind::Cover => Action::SwitchCover,
+            Kind::Precise => Action::Precise,
+            Kind::Straight => Action::Straight,
             Kind::SwitchDial => Action::SwitchDial,
             Kind::SwitchPen => Action::SwitchPen,
             Kind::Run if cmd.is_empty() => Action::Nothing,
@@ -101,7 +106,7 @@ pub fn build(app: &Rc<App>, control: Control, title: &str, description: &str) ->
             Kind::Nothing => Action::Nothing,
         };
         refresh();
-        app.set_action(control, Some(action));
+        put(&app, Some(action));
     }));
     kind.connect_selected_notify(glib::clone!(#[strong] store, move |_| store()));
     click.connect_selected_notify(glib::clone!(#[strong] store, #[strong] last, move |r| { last.borrow_mut().1 = CLICKS[r.selected() as usize].0; store(); }));

@@ -1,6 +1,6 @@
 # Maintainer: Shuvam Banerji Seal
 pkgname=t5050-tablet
-pkgver=1.2.0
+pkgver=1.3.0
 pkgrel=1
 pkgdesc="Unofficial driver and settings app for the Cyberwolf T5050 graphics tablet"
 arch=(x86_64)

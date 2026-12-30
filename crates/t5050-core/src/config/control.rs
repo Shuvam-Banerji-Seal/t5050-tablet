@@ -18,7 +18,9 @@ impl Control {
         Control::Button(0), Control::Button(1), Control::Button(2), Control::Button(3), Control::Button(4), Control::Button(5), Control::Button(6), Control::Button(7),
         Control::DialPress, Control::DialClockwise, Control::DialCounter, Control::Dial2Clockwise, Control::Dial2Counter, Control::PenNearTip, Control::PenFar,
     ];
-    /// The name used for shortcuts of one app in the config file.
+    /// Whether holding it down can do something other than pressing it.
+    pub fn can_hold(self) -> bool { matches!(self, Control::Button(_) | Control::DialPress) }
+    /// The name used in the config file for shortcuts of one app, and for `hold`.
     pub fn key(self) -> &'static str {
         match self {
             Control::Button(i) => ["button1", "button2", "button3", "button4", "button5", "button6", "button7", "button8"][usize::from(i)],
