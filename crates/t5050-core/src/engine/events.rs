@@ -24,7 +24,7 @@ pub const BTN_STYLUS: u16 = 331;
 pub const BTN_STYLUS2: u16 = 332;
 
 pub type Event = (u16, u16, i32);
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Device {
     Pen,
     Keyboard,

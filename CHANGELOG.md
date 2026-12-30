@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.4.0 (2026-12-31)
+
+### Better
+
+- Holding the pen still right-clicks on time, even when the tablet sends nothing because the pen doesn't move.
+- A steadied line catches up when the pen pauses, not only when it lifts.
+- Double taps land on the same spot, even if the pen moves a little in between.
+- After the computer wakes up, the tablet gets its start-up command again.
+- A tablet is noticed as soon as it is plugged in, and the right one is chosen if another with the same ID is there too.
+- Changes made to the settings file by hand apply by themselves.
+- "Steady my hand" can differ in single apps.
+- The driver keeps its share of the processor when the computer is busy.
+
+### Fixed
+
+- Two buttons set to the same mouse click no longer let go of each other's.
+- A mouse button could stay down if the pen changed between drawing and scrolling while its upper button was held.
+- Straight lines stop at the edge of the tablet instead of running past it.
+
 ## 1.3.0 (2026-12-31)
 
 ### Fixed

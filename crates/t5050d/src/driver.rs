@@ -1,9 +1,9 @@
 //! The service itself: reads the tablet, serves the settings app, and keeps going.
-use crate::{hyprland::Hyprland, notify, poll, tablet::{Tablet, Virtual, connect}};
+use crate::{hyprland::Hyprland, notify, poll, tablet::{Tablet, Virtual, connect, greet}, watch::{Devices, slept}};
 use std::{
     fs, io::{self, ErrorKind, Read, Write},
     os::{fd::AsRawFd, unix::net::{UnixListener, UnixStream}},
-    sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant},
+    sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant, SystemTime},
 };
 use t5050_core::{config::{self, Config, Control, TouchMode}, engine::Engine, ipc::{Command, Cover, Problem, Status}, protocol::Report};
 
@@ -30,8 +30,11 @@ pub fn run(stop: &AtomicBool, reload: &AtomicBool) -> io::Result<()> {
     let engine = Engine::new(settings, presses);
     let mut d = Driver {
         status: Status { version: env!("CARGO_PKG_VERSION").into(), config_error, hardest: engine.hardest(), strokes: engine.strokes().len(), ..Status::default() },
-        engine, tablet: None, hyprland: Hyprland::default(), clients: vec![], dirty: false, sent: Instant::now(), announced: false, saved: 0, switched: false,
+        engine, tablet: None, hyprland: Hyprland::default(), clients: vec![], dirty: false, sent: Instant::now(), announced: false, saved: 0, switched: false, settings_from: settings_time(),
     };
+    let devices = Devices::watch();
+    let mut asleep = slept();
+    let mut checked = Instant::now();
     let mut tried: Option<Instant> = None;
     let mut alive = Instant::now();
     notify("READY=1");
@@ -43,13 +46,21 @@ pub fn run(stop: &AtomicBool, reload: &AtomicBool) -> io::Result<()> {
             d.try_connect();
             tried = Some(Instant::now());
         }
+        if checked.elapsed() >= Duration::from_secs(1) {
+            checked = Instant::now();
+            if d.settings_from != settings_time() { d.reload(); }
+            let total = slept();
+            if total > asleep + Duration::from_secs(1) { d.woke(); }
+            asleep = total;
+        }
         if d.tablet.is_some() && d.hyprland.due() {
             let output = d.engine.config().screen.output.clone();
             d.hyprland.connect(&output, d.status.cover);
             d.update_pen();
         }
         d.broadcast();
-        let mut fds = vec![listener.as_raw_fd(), d.tablet.as_ref().map_or(-1, |t| t.raw.as_raw_fd()), d.hyprland.events.as_ref().map_or(-1, |s| s.as_raw_fd())];
+        let mut fds = vec![listener.as_raw_fd(), d.tablet.as_ref().map_or(-1, |t| t.raw.as_raw_fd()), d.hyprland.events.as_ref().map_or(-1, |s| s.as_raw_fd()),
+            if d.tablet.is_none() { devices.as_ref().map_or(-1, Devices::as_raw_fd) } else { -1 }];
         fds.extend(d.clients.iter().map(|c| c.stream.as_raw_fd()));
         let idle = if d.dirty && !d.clients.is_empty() { UPDATE_EVERY } else { Duration::from_secs(1) };
         let ready = poll(&fds, d.engine.next_tick().map_or(idle, |t| t.min(idle)));
@@ -59,7 +70,9 @@ pub fn run(stop: &AtomicBool, reload: &AtomicBool) -> io::Result<()> {
             if d.hyprland.read() { d.hyprland = Hyprland::default(); }
             d.update_pen();
         }
-        for i in 0..d.clients.len() { if ready[3 + i] { d.read_client(i); } }
+        // Something appeared in /dev, or became readable. Look at once instead of within a second.
+        if ready[3] { if let Some(w) = &devices { w.clear(); } tried = None; }
+        for i in 0..d.clients.len() { if ready[4 + i] { d.read_client(i); } }
         d.drop_gone_clients();
         if ready[0] && let Ok((stream, _)) = listener.accept() && stream.set_nonblocking(true).is_ok() {
             d.clients.push(Client { stream, buf: vec![], pauses: false, gone: false });
@@ -82,9 +95,19 @@ struct Driver {
     saved: u32,
     /// Set by a button that makes the pen do the opposite of what it would.
     switched: bool,
+    /// When the settings file was last changed, as of the last time it was read.
+    settings_from: Option<SystemTime>,
 }
+fn settings_time() -> Option<SystemTime> { fs::metadata(config::config_path()).and_then(|m| m.modified()).ok() }
 
 impl Driver {
+    /// The computer was asleep, and the tablet may have lost its power and its mode meanwhile.
+    fn woke(&mut self) {
+        println!("back from sleep");
+        self.with_output(|e, o| e.release_all(o));
+        if let Some(t) = &self.tablet && let Err(e) = greet(&t.raw) { eprintln!("the tablet did not take the start-up command, carrying on: {e}"); }
+        self.hyprland = Hyprland::default();
+    }
     fn problem(&mut self, problem: Option<Problem>, detail: String) {
         if self.announced && (self.status.problem, &self.status.detail) == (problem, &detail) { return; }
         self.announced = true;
@@ -201,7 +224,10 @@ impl Driver {
         f(&mut self.engine, self.tablet.as_mut().map_or(&mut nowhere, |t| &mut t.out));
     }
     fn reload(&mut self) {
+        self.settings_from = settings_time();
         match Config::load(&config::config_path()) {
+            // Read before, such as when the app says so after the change was already noticed.
+            Ok(c) if c == *self.engine.config() => self.status.config_error = None,
             Ok(c) => {
                 println!("settings loaded");
                 self.status.config_error = None;

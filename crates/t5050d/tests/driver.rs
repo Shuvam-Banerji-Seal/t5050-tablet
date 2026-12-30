@@ -288,6 +288,32 @@ fn tells_systemd_that_it_is_alive() {
     assert_eq!(heard[0], "READY=1");
 }
 #[test]
+fn settings_changed_by_hand_apply_by_themselves() {
+    let mut r = Rig::new("watch", "");
+    r.until("ready", |s| s.problem.is_none());
+    fs::write(r.dir.join("t5050/config.toml"), "[pressure]\nauto = false\nhardest = 1000\nlightest = 0\n").unwrap();
+    sleep(Duration::from_millis(1300));
+    r.report("01 11 1d 18 68 11 e8 03 00 00");
+    assert_eq!(r.until("touch", |s| s.pen.tip).pressure_out, 8191);
+    fs::write(r.dir.join("t5050/config.toml"), "[dial]\npress = \"wat\"\n").unwrap();
+    r.until("a mistake", |s| s.config_error.is_some());
+}
+#[test]
+fn a_tablet_can_come_later() {
+    let dir = std::env::temp_dir().join(format!("t5050-{}-later", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_t5050d")).env("T5050_DRY_RUN", "1").env("T5050_DEVICE", dir.join("tablet"))
+        .env("XDG_RUNTIME_DIR", &dir).env("XDG_CONFIG_HOME", &dir).env("XDG_STATE_HOME", &dir).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    sleep(Duration::from_millis(300));
+    let mut lines = BufReader::new(UnixStream::connect(dir.join("t5050.sock")).unwrap());
+    lines.get_ref().set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut next = || { let mut l = String::new(); lines.read_line(&mut l).unwrap(); serde_json::from_str::<Status>(&l).unwrap() };
+    assert!(next().problem.is_some());
+    assert!(Command::new("mkfifo").arg(dir.join("tablet")).status().unwrap().success());
+    while next().problem.is_some() {}
+    let _ = child.kill(); let _ = child.wait(); let _ = fs::remove_dir_all(&dir);
+}
+#[test]
 fn a_second_copy_refuses_to_start() {
     let r = Rig::new("twice", "");
     let status = Command::new(env!("CARGO_BIN_EXE_t5050d")).env("T5050_DRY_RUN", "1").env("XDG_RUNTIME_DIR", &r.dir).stderr(Stdio::null()).status().unwrap();

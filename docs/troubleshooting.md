@@ -16,7 +16,7 @@ systemctl --user status t5050
 
 **The cursor doesn't reach the edges of the screen, or gets there too early.** Choose "Line up the corners" under Area and touch the two printed marks it asks for.
 
-**Lines follow behind the pen.** That is "Steady my hand" on the Pen page. Turn it down for a quicker response.
+**Lines follow behind the pen.** That is "Steady my hand" on the Pen page. Turn it down for a quicker response, everywhere or in one app: choose the app on the Buttons page first.
 
 **Lines are too faint or too heavy.** Draw 10 to 20 normal strokes so the driver can learn how you press, or choose "Start over" under Pen, Learn how hard I press. You can also bend the pressure curve.
 

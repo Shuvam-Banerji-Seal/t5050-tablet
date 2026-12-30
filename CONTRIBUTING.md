@@ -32,6 +32,7 @@ cargo test                    # includes the real driver with a simulated tablet
 cargo clippy --all-targets
 scripts/ui-test.py            # clicks through the app on an invisible display
 scripts/live-test.py          # tries the pen in a real browser, on Hyprland
+scripts/latency.py            # measures the time from a tablet report to the input event
 ```
 
 `live-test.py` moves your real pointer for about 20 seconds. If you change how the app looks, run `scripts/screenshots.py` to update the pictures.

@@ -48,6 +48,9 @@ pub struct AppShortcuts {
     pub app: String,
     /// `button1` to `button8`, `dial_press` and so on. What is missing stays as it is everywhere.
     pub shortcuts: BTreeMap<String, String>,
+    /// Steadying in this app, if it differs from `pen.smoothing`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub smoothing: Option<f64>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -195,6 +198,8 @@ impl Config {
         }
     }
 
+    /// How much the hand is steadied in one app.
+    pub fn smoothing_in(&self, app: Option<usize>) -> f64 { app.and_then(|i| self.apps.get(i)?.smoothing).unwrap_or(self.pen.smoothing) }
     /// What holding a control down does in one app, and whether the app has its own.
     pub fn hold_in(&self, app: Option<usize>, c: Control) -> (Action, bool) {
         if !c.can_hold() { return (Action::Nothing, false); }
@@ -242,6 +247,7 @@ impl Config {
         fix(&mut a.y, 0.0, HEIGHT_MM - a.height, 0.0);
         if !matches!(a.rotation, 0 | 90 | 180 | 270) { a.rotation = 0; }
         fix(&mut self.pen.smoothing, 0.0, 1.0, 0.0);
+        for a in &mut self.apps { if let Some(s) = &mut a.smoothing { fix(s, 0.0, 1.0, 0.0); } }
         self.dial.scroll_steps = self.dial.scroll_steps.clamp(1, 20);
         if self.touch.hold_ms != 0 { self.touch.hold_ms = self.touch.hold_ms.clamp(200, 3000); }
         let p = &mut self.pressure;

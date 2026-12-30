@@ -348,7 +348,7 @@ fn the_dial_switches_between_zooming_and_scrolling() {
 }
 #[test]
 fn an_apps_own_shortcut_wins_and_ends_as_it_began() {
-    let (mut e, mut o) = engine(|c| c.apps = vec![crate::config::AppShortcuts { app: "krita".into(), shortcuts: [("button1".to_string(), "f5".to_string())].into() }]);
+    let (mut e, mut o) = engine(|c| c.apps = vec![crate::config::AppShortcuts { app: "krita".into(), shortcuts: [("button1".to_string(), "f5".to_string())].into(), smoothing: None }]);
     e.set_app(Some(0));
     e.pad(buttons(1), Instant::now(), &mut o);
     e.set_app(None);
@@ -477,6 +477,7 @@ fn straight_lines_stay_straight() {
     at(1000, 1000);
     let (x, y) = at(2100, 1900);
     assert_eq!((x, y), (2000, 2000));
+    assert_eq!(at(17000, 10000), (10240, 10240)); // stops at the bottom, still on its line
 }
 #[test]
 fn pointing_and_scrolling_are_never_smoothed() {
@@ -549,4 +550,142 @@ fn holding_the_finger_still_can_be_turned_off() {
     e.pen(down(at(8960, 5120)), t + Duration::from_secs(9), &mut o);
     e.pen(at(8960, 5120), t + Duration::from_secs(9), &mut o);
     assert_eq!(o.take().iter().filter(|(_, (k, c, v))| (*k, *c, *v) == (EV_KEY, BTN_LEFT, 1)).count(), 1);
+}
+
+#[test]
+fn holding_still_right_clicks_even_if_the_tablet_goes_silent() {
+    let (mut e, mut o, t) = finger();
+    e.pen(down(at(8960, 5120)), t, &mut o);
+    let mut now = t;
+    while let Some(wait) = e.next_tick() { now += wait; e.tick(now, &mut o); assert!(now - t < Duration::from_secs(2)); }
+    assert_eq!(o.take(), click(BTN_LEFT + 1));
+    assert!((now - t).as_millis() < 640);
+    e.pen(at(8960, 5120), now, &mut o);
+    assert_eq!(o.take(), []);
+}
+#[test]
+fn a_steadied_line_catches_up_when_the_pen_pauses() {
+    let (mut e, mut o) = engine(|c| c.pen.smoothing = 1.0);
+    let mut t = Instant::now();
+    for i in 0..100 { e.pen(Pen { x: 2000 + i * 20, y: 3000, ..touch(500) }, t, &mut o); t += Duration::from_millis(6); }
+    assert!(e.shown.x < 3900);
+    let paused = t;
+    while let Some(wait) = e.next_tick() { t += wait; e.tick(t, &mut o); assert!(t - paused < Duration::from_secs(1), "still at {}", e.shown.x); }
+    assert!((e.shown.x - 3980).abs() <= 3 && e.shown.tip);
+    // Lifting then has nothing left to draw.
+    e.pen(hover(), t, &mut o);
+    while let Some(wait) = e.next_tick() { t += wait; e.tick(t, &mut o); }
+    assert!(!e.shown.tip);
+}
+#[test]
+fn a_double_tap_lands_on_one_spot() {
+    let (mut e, mut o, t) = finger();
+    let ms = Duration::from_millis;
+    let tap = |e: &mut Engine, o: &mut Log, p: Pen, t| { e.pen(down(p), t, o); e.pen(p, t + ms(60), o); };
+    let place = |e: &Engine| e.pointer.unwrap();
+    tap(&mut e, &mut o, at(8960, 5120), t);
+    let first = place(&e);
+    e.pen(at(9100, 5200), t + ms(120), &mut o);
+    assert_ne!(place(&e), first);
+    o.take();
+    e.pen(down(at(9110, 5210)), t + ms(200), &mut o);
+    assert_eq!(place(&e), first);
+    e.pen(at(9110, 5210), t + ms(260), &mut o);
+    assert!(o.take().ends_with(&click(BTN_LEFT)) || place(&e) != first);
+    // Not if it comes later, or somewhere else.
+    tap(&mut e, &mut o, at(9110, 5210), t + ms(1500));
+    let third = place(&e);
+    assert_ne!(third, first);
+    e.pen(down(at(9800, 5210)), t + ms(1700), &mut o);
+    assert_ne!(place(&e), third);
+}
+#[test]
+fn steadying_can_differ_in_one_app() {
+    let (mut e, mut o) = engine(|c| c.apps = vec![crate::config::AppShortcuts { app: "krita".into(), smoothing: Some(1.0), ..Default::default() }]);
+    let mut behind = |e: &mut Engine| {
+        let mut t = Instant::now();
+        for i in 0..100 { e.pen(Pen { x: 2000 + i * 20, y: 3000, ..touch(500) }, t, &mut o); t += Duration::from_millis(6); }
+        let b = 3980 - e.shown.x;
+        e.release_all(&mut o);
+        b
+    };
+    assert_eq!(behind(&mut e), 0);
+    e.set_app(Some(0));
+    assert!(behind(&mut e) > 80);
+}
+
+/// Follows every virtual device the way the kernel would, and objects to anything that makes no sense.
+#[derive(Default)]
+struct Kernel { down: std::collections::HashSet<(u8, u16)>, finger: i32, frames: u64 }
+impl Kernel {
+    fn is_down(&self, d: Device, code: u16) -> bool { self.down.contains(&(d as u8, code)) }
+}
+impl Output for Kernel {
+    fn emit(&mut self, d: Device, events: &[Event]) {
+        self.frames += 1;
+        assert!(!events.is_empty());
+        for (kind, code, v) in events {
+            match *kind {
+                EV_KEY if *v == 1 => assert!(self.down.insert((d as u8, *code)), "{d:?} {code} pressed twice"),
+                EV_KEY => assert!(self.down.remove(&(d as u8, *code)), "{d:?} {code} let go without being pressed"),
+                EV_ABS if *code == ABS_MT_ID => { assert_ne!(*v < 0, self.finger < 1, "finger {v} after {}", self.finger); self.finger = *v; }
+                EV_ABS => assert!((0..=FINE.max(MAX_X)).contains(v), "{d:?} {code} = {v}"),
+                _ => {}
+            }
+        }
+        let tool = self.is_down(Device::Pen, BTN_TOOL_PEN) || self.is_down(Device::Pen, BTN_TOOL_RUBBER);
+        assert!(!(self.is_down(Device::Pen, BTN_TOOL_PEN) && self.is_down(Device::Pen, BTN_TOOL_RUBBER)), "two tools at once");
+        assert!(tool || ![BTN_TOUCH, BTN_STYLUS, BTN_STYLUS2].iter().any(|b| self.is_down(Device::Pen, *b)), "touching without a pen");
+    }
+    fn run(&mut self, _: &str) {}
+    fn next_monitor(&mut self) {}
+    fn switch_cover(&mut self) {}
+    fn switch_pen(&mut self) {}
+}
+#[test]
+fn random_input_never_confuses_it() {
+    let actions = ["", "ctrl+z", "ctrl", "shift+a", "mouse:left", "mouse:right", "mouse:middle", "eraser", "scroll:up", "pen:precise", "pen:straight", "pen:switch", "dial:switch", "monitor:next", "cover:switch"];
+    for seed in 1..=3000u64 {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut random = move |n: u64| { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state % n };
+        let pick = |random: &mut dyn FnMut(u64) -> u64| actions[random(actions.len() as u64) as usize].to_string();
+        let settings = |random: &mut dyn FnMut(u64) -> u64| {
+            let mut c = Config::default();
+            for b in &mut c.buttons { *b = pick(random); }
+            (c.dial.press, c.dial.clockwise, c.pen.near_tip, c.pen.far) = (pick(random), pick(random), pick(random), pick(random));
+            if random(2) == 0 { c.hold.insert("button1".into(), pick(random)); c.hold.insert("dial_press".into(), pick(random)); }
+            c.pen.smoothing = random(3) as f64 / 2.0;
+            c.touch.hold_ms = random(2) as u32 * 600;
+            c
+        };
+        let mut k = Kernel::default();
+        let mut e = Engine::new(settings(&mut random), vec![]);
+        let mut decoder = crate::protocol::Decoder::default();
+        let mut now = Instant::now();
+        let (mut x, mut y) = (9000u16, 5000u16);
+        for _ in 0..600 {
+            now += Duration::from_millis([1, 6, 6, 6, 40, 700][random(6) as usize]);
+            match random(24) {
+                0 => e.set_finger(random(2) == 0, &mut k),
+                1 => e.set_paused(random(2) == 0, &mut k),
+                2 if random(4) == 0 => e.set_config(settings(&mut random), &mut k),
+                3 if random(4) == 0 => e.release_all(&mut k),
+                4..=7 => {
+                    let r = [4, u8::from(random(6) == 0), u8::from(random(6) == 0), random(2) as u8, (random(256) & random(256)) as u8, 0, 0, 0];
+                    if let Some(crate::protocol::Report::Pad(p)) = decoder.decode(&r) { e.pad(p, now, &mut k); }
+                }
+                8 | 9 => e.tick(now, &mut k),
+                _ => {
+                    (x, y) = ((x.wrapping_add(random(400) as u16)) % 18000, (y.wrapping_add(random(300) as u16)) % 10300);
+                    let flags = [0x10, 0x10, 0x11, 0x11, 0x11, 0x11, 0x00, 0x13, 0x30, 0x31][random(10) as usize];
+                    let p = if flags & 2 != 0 { 0x1fff } else if flags & 1 != 0 { random(3000) as u16 } else { 0 };
+                    let ([xl, xh], [yl, yh], [pl, ph]) = (x.to_le_bytes(), y.to_le_bytes(), p.to_le_bytes());
+                    if let Some(crate::protocol::Report::Pen(p)) = decoder.decode(&[1, flags, xl, xh, yl, yh, pl, ph, 0, 0]) { e.pen(p, now, &mut k); }
+                }
+            }
+        }
+        e.release_all(&mut k);
+        assert!(k.down.is_empty() && k.finger < 1, "seed {seed} leaves {:?} and finger {}", k.down, k.finger);
+        assert!(k.frames > 50);
+    }
 }

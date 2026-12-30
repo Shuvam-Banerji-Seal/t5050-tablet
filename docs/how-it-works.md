@@ -39,7 +39,7 @@ Input libraries ignore a pen until it reaches 5% of the scale, but then follow i
 
 ## Steadying
 
-"Steady my hand" draws the weighted average of where the pen was during the last moment, up to 0.28 seconds or 3 mm. A tremor swings to both sides several times in that stretch and cancels out, while the shape of the line survives. When you lift the pen, the driver draws the part that still trails behind. The pressure goes through the same filter, so thick and thin stay in their places.
+"Steady my hand" draws the weighted average of where the pen was during the last moment, up to 0.28 seconds or 3 mm. A tremor swings to both sides several times in that stretch and cancels out, while the shape of the line survives. When you pause or lift the pen, the driver draws the part that still trails behind. The pressure goes through the same filter, so thick and thin stay in their places.
 
 ## Permissions
 

@@ -172,8 +172,31 @@ fn pressure(app: &Rc<App>) -> adw::PreferencesGroup {
 
 fn steady(app: &Rc<App>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
-    let (row, scale) = slider("Steady my hand", "Takes the trembling out of your lines. They follow a little behind the pen and catch up when you lift it.", 0.0, 1.0, 0.05, app.config().pen.smoothing, Some(("Off", "Most")));
-    scale.connect_value_changed(glib::clone!(#[strong] app, move |s| { let v = s.value(); app.edit(|c| c.pen.smoothing = v); }));
+    let (row, scale) = slider("Steady my hand", "", 0.0, 1.0, 0.05, app.config().smoothing_in(app.editing()), Some(("Off", "Most")));
+    let everywhere = gtk::Button::builder().label("Same as everywhere").valign(gtk::Align::Center).build();
+    row.add_prefix(&everywhere);
+    // While shortcuts for one app are being changed, this belongs to that app as well.
+    let busy = Rc::new(Cell::new(false));
+    let refresh = Rc::new(glib::clone!(#[weak] row, #[weak] scale, #[weak] everywhere, #[strong] busy, move |app: &App| {
+        let cfg = app.config();
+        let one = app.editing().and_then(|i| cfg.apps.get(i));
+        row.set_subtitle(&glib::markup_escape_text(&match one {
+            Some(a) => format!("In {} only. Choose “Everywhere” on the Buttons page to change it for all apps.", a.app),
+            None => "Takes the trembling out of your lines. They follow a little behind the pen and catch up when you pause or lift it.".into(),
+        }));
+        everywhere.set_visible(one.is_some_and(|a| a.smoothing.is_some()));
+        busy.set(true);
+        scale.set_value(cfg.smoothing_in(app.editing()));
+        busy.set(false);
+    }));
+    refresh(app);
+    app.on_config(move |a| refresh(a));
+    scale.connect_value_changed(glib::clone!(#[strong] app, move |s| {
+        if busy.get() { return; }
+        let (v, one) = (s.value(), app.editing());
+        app.edit(|c| match one.and_then(|i| c.apps.get_mut(i)) { Some(a) => a.smoothing = Some(v), None => c.pen.smoothing = v });
+    }));
+    everywhere.connect_clicked(glib::clone!(#[strong] app, move |_| { let one = app.editing(); app.edit(|c| if let Some(a) = one.and_then(|i| c.apps.get_mut(i)) { a.smoothing = None }); }));
     group.add(&row);
     group
 }

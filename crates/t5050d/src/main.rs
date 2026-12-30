@@ -7,6 +7,7 @@ mod driver;
 mod hyprland;
 mod tablet;
 mod uinput;
+mod watch;
 
 use std::{env, io::{self, Read}, os::{fd::{AsRawFd, RawFd}, linux::net::SocketAddrExt, unix::net::{SocketAddr, UnixDatagram}}, process, sync::atomic::{AtomicBool, Ordering}, time::Duration};
 use t5050_core::config::{self, Config};

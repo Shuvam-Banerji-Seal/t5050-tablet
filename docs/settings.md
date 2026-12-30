@@ -4,10 +4,9 @@ The app writes `~/.config/t5050/config.toml`. You can also edit it by hand:
 
 ```sh
 t5050d --check-config               # look for mistakes
-systemctl --user reload t5050       # apply the changes
 ```
 
-If the file has a mistake, the driver keeps its previous settings and the app says what is wrong. Anything you leave out keeps its default.
+Changes apply by themselves within a second or two. If the file has a mistake, the driver keeps its previous settings and the app says what is wrong. Anything you leave out keeps its default.
 
 ```toml
 # Top to bottom
@@ -58,6 +57,7 @@ allow_unknown_firmware = false
 [[apps]]                # shortcuts that differ in one app. Repeat for more apps.
 app = "krita"
 shortcuts = { dial_clockwise = "rightbrace", dial_counterclockwise = "leftbrace" }
+smoothing = 0.5         # steadying in this app, if it should differ
 ```
 
 ## Actions

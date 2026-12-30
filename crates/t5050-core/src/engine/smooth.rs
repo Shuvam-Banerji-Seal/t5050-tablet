@@ -34,6 +34,13 @@ impl Smooth {
         self.out = next;
         next
     }
+    /// If the pen has stopped, brings the line closer to it. None once it is there.
+    pub fn rest(&mut self, now: Instant) -> Option<Point> {
+        let last = self.past.front().filter(|s| self.strength > 0.0 && (now - s.time).as_secs_f64() >= 0.007)?.at;
+        if !self.is_behind() { return None; }
+        Some(self.step(last, now))
+    }
+    pub fn is_behind(&self) -> bool { self.past.front().is_some_and(|s| mm(&s.at, &self.out) > 0.03) }
     /// The rest of the line, for when the pen lifts, so that it ends where the pen did.
     pub fn finish(&self) -> Vec<Point> {
         let Some(last) = self.past.front().filter(|_| self.strength > 0.0) else { return vec![] };

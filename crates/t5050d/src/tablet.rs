@@ -46,6 +46,7 @@ pub fn find() -> Option<Found> {
         return Some(Found { raw: p.into(), events: vec![], known: true });
     }
     let id = format!(":{VENDOR:08X}:{PRODUCT:08X}");
+    let mut other = None;
     for entry in fs::read_dir("/sys/class/hidraw").ok()?.flatten() {
         let device = entry.path().join("device");
         if !fs::read_to_string(device.join("uevent")).is_ok_and(|u| u.to_uppercase().contains(&id)) { continue; }
@@ -56,9 +57,12 @@ pub fn find() -> Option<Found> {
             }
         }
         let known = fs::read(device.join("report_descriptor")).is_ok_and(|d| d == DESCRIPTOR);
-        return Some(Found { raw: Path::new("/dev").join(entry.file_name()), events, known });
+        let found = Found { raw: Path::new("/dev").join(entry.file_name()), events, known };
+        // Another tablet with the same ID may be plugged in as well.
+        if known { return Some(found); }
+        other = Some(found);
     }
-    None
+    other
 }
 
 pub fn open(path: &Path) -> Result<fs::File, (Problem, String)> {
@@ -69,7 +73,8 @@ pub fn open(path: &Path) -> Result<fs::File, (Problem, String)> {
 }
 
 /// What the maker's own driver sends to a tablet with this ID as soon as it connects.
-fn greet(raw: &fs::File) -> io::Result<()> {
+pub fn greet(raw: &fs::File) -> io::Result<()> {
+    if env::var_os("T5050_DEVICE").is_some() { return Ok(()); }
     let mut report = [2u8, 0x10, 1];
     const HIDIOCSFEATURE_3: libc::c_ulong = 3 << 30 | 3 << 16 | (b'H' as libc::c_ulong) << 8 | 6;
     // SAFETY: the request carries the length of `report`, which outlives the call.
@@ -82,7 +87,7 @@ pub fn connect(allow_unknown: bool) -> Result<Tablet, (Problem, String)> {
         return Err((Problem::UnknownFirmware, format!("{} has the T5050's USB ID but a different report layout", found.raw.display())));
     }
     let raw = open(&found.raw)?;
-    if found.known && env::var_os("T5050_DEVICE").is_none() && let Err(e) = greet(&raw) { eprintln!("the tablet did not take the start-up command, carrying on: {e}"); }
+    if found.known && let Err(e) = greet(&raw) { eprintln!("the tablet did not take the start-up command, carrying on: {e}"); }
     let events = found.events.iter().map(|p| open(p)).collect::<Result<Vec<_>, _>>()?;
     let out = Virtual::new().map_err(|e| {
         (if e.kind() == ErrorKind::PermissionDenied { Problem::NoAccess } else { Problem::Other }, format!("/dev/uinput: {e}"))

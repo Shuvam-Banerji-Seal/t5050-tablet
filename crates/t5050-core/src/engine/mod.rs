@@ -13,8 +13,8 @@ pub use pressure::{HARDEST_START, apply_curve};
 
 use crate::action::{Action, Click, Direction};
 use crate::config::{Config, Control};
-use crate::protocol::{Pad, Pen};
-use finger::Contact;
+use crate::protocol::{MAX_X, MAX_Y, Pad, Pen};
+use finger::{Contact, Tap};
 use pressure::{Presses, WAKE, on_device};
 use smooth::Smooth;
 use std::{collections::{HashMap, VecDeque}, time::{Duration, Instant}};
@@ -52,7 +52,8 @@ pub struct Engine {
     /// its next point is due, and what the pen did meanwhile.
     tail: Option<Tail>,
     ruler: Option<Ruler>,
-    keys: HashMap<u16, u32>,
+    /// How many controls hold each key or mouse button down.
+    keys: HashMap<(Device, u16), u32>,
     presses: Presses,
     /// Which entry of `config.apps` applies to the window in front.
     app: Option<usize>,
@@ -65,6 +66,9 @@ pub struct Engine {
     contact: Contact,
     mapping: Mapping,
     pointer: Option<(i32, i32)>,
+    /// The last pen report while the tip was down, for when no new ones come.
+    resting: Option<Pen>,
+    tapped: Option<Tap>,
     /// Whether the near-tip button is down, and whether it was used to select.
     select: Option<bool>,
     touches: i32,
@@ -75,7 +79,7 @@ impl Engine {
         Engine {
             config, paused: false, shown: Shown::default(), smooth: None, down: vec![], held: HashMap::new(), waiting: vec![], anchor: None, tail: None, ruler: None,
             keys: HashMap::new(), presses: Presses::new(presses), app: None, second_dial: false, pressure_out: 0,
-            finger: false, want_finger: false, contact: Contact::None, mapping: Mapping::default(), pointer: None, select: None, touches: 0,
+            finger: false, want_finger: false, contact: Contact::None, mapping: Mapping::default(), pointer: None, resting: None, tapped: None, select: None, touches: 0,
         }
     }
     /// The press that counts as full pressure when it is learned.
@@ -102,7 +106,7 @@ impl Engine {
     pub fn is_finger(&self) -> bool { self.finger }
     pub fn set_mapping(&mut self, mapping: Mapping) { self.mapping = mapping; }
     fn change_mode(&mut self, out: &mut impl Output) {
-        let busy = self.tail.is_some() || self.contact != Contact::None || self.shown.tip || self.select.is_some() || self.down.contains(&Control::PenNearTip);
+        let busy = self.tail.is_some() || self.contact != Contact::None || self.shown.tip || self.select.is_some() || self.down.iter().any(|c| matches!(c, Control::PenNearTip | Control::PenFar));
         if self.finger != self.want_finger && !busy {
             self.lift(out);
             self.finger = self.want_finger;
@@ -148,7 +152,7 @@ impl Engine {
         let (mut sx, mut sy) = self.place(&pen);
         if pressure > 0 {
             (sx, sy) = self.straighten((sx, sy));
-            let strength = self.config.pen.smoothing;
+            let strength = self.config.smoothing_in(self.app);
             // The pressure goes through the same filter, so that it stays with its place on the line.
             let [x, y, p] = self.smooth.get_or_insert_with(|| Smooth::new([sx, sy, pressure.into()], strength)).step([sx, sy, pressure.into()], now);
             (sx, sy, pressure) = (x, y, (p.round() as i32).max(1));
@@ -201,7 +205,17 @@ impl Engine {
             *way = Some((angle.cos(), angle.sin()));
         }
         // Until it is clear which way the line goes, it waits at its start.
-        way.map_or(*start, |(ux, uy)| { let along = dx * ux + dy * uy; (start.0 + ux * along, start.1 + uy * along) })
+        way.map_or(*start, |(ux, uy)| {
+            // How far the line can go in both directions before it leaves the tablet.
+            let (mut back, mut on) = (f64::MIN, f64::MAX);
+            for (from, u, size) in [(start.0, ux, f64::from(MAX_X)), (start.1, uy, f64::from(MAX_Y))] {
+                if u.abs() < 1e-9 { continue; }
+                let (a, b) = (-from / u, (size - from) / u);
+                (back, on) = (back.max(a.min(b)), on.min(a.max(b)));
+            }
+            let along = (dx * ux + dy * uy).max(back).min(on);
+            (start.0 + ux * along, start.1 + uy * along)
+        })
     }
 
     /// Reports what changed since the last time.
@@ -257,11 +271,19 @@ impl Engine {
 
     /// How soon `tick` has to be called, if something depends on time passing.
     pub fn next_tick(&self) -> Option<Duration> {
-        if self.tail.is_some() { Some(TAIL) } else { (!self.waiting.is_empty()).then_some(Duration::from_millis(16)) }
+        if self.tail.is_some() { return Some(TAIL); }
+        if self.smooth.as_ref().is_some_and(Smooth::is_behind) { return Some(Duration::from_millis(8)); }
+        let undecided = matches!(self.contact, Contact::Undecided { .. }) && self.config.touch.hold_ms > 0;
+        (undecided || !self.waiting.is_empty()).then_some(Duration::from_millis(16))
     }
     /// Lets time pass for buttons that are held down, and for the ends of lines.
     pub fn tick(&mut self, now: Instant, out: &mut impl Output) {
         self.draw_tail(now, out);
+        // A pen that is held still may send nothing at all.
+        if matches!(self.contact, Contact::Undecided { .. }) && let Some(pen) = self.resting { self.touch(pen, now, out); }
+        if self.shown.tip && let Some([x, y, p]) = self.smooth.as_mut().and_then(|s| s.rest(now)) {
+            self.show(Shown { x: x.round() as i32, y: y.round() as i32, pressure: on_device((p.round() as i32).max(1)), ..self.shown }, out);
+        }
         while let Some(i) = self.waiting.iter().position(|(_, since)| now.duration_since(*since) >= HOLD) {
             let (c, _) = self.waiting.remove(i);
             let (action, _) = self.config.hold_in(self.app, c);
@@ -306,11 +328,7 @@ impl Engine {
     fn start(&mut self, c: Control, action: Action, out: &mut impl Output) {
         let on_pen = !self.finger && matches!(c, Control::PenNearTip | Control::PenFar);
         match &action {
-            Action::Keys(codes) => for k in codes {
-                let n = self.keys.entry(*k).or_default();
-                *n += 1;
-                if *n == 1 { out.emit(Device::Keyboard, &[(EV_KEY, *k, 1)]); }
-            },
+            Action::Keys(codes) => for k in codes { self.key(Device::Keyboard, *k, true, out); },
             Action::Scroll(d) => {
                 let (axis, fine, step) = match d {
                     Direction::Up => (REL_WHEEL, REL_WHEEL_HI_RES, 1),
@@ -321,7 +339,7 @@ impl Engine {
                 let step = step * if matches!(c, Control::Button(_) | Control::DialPress) { 1 } else { self.config.dial.scroll_steps };
                 out.emit(Device::Mouse, &[(EV_REL, axis, step), (EV_REL, fine, step * 120)]);
             }
-            Action::Mouse(b) if !pen_sends(on_pen, *b) => out.emit(Device::Mouse, &[(EV_KEY, mouse_code(*b), 1)]),
+            Action::Mouse(b) if !pen_sends(on_pen, *b) => self.key(Device::Mouse, mouse_code(*b), true, out),
             Action::Run(cmd) => out.run(cmd),
             Action::NextMonitor => out.next_monitor(),
             Action::SwitchCover => out.switch_cover(),
@@ -332,15 +350,19 @@ impl Engine {
         self.held.insert(c, action);
     }
 
+    /// Presses or lets go of a key that several controls may be holding.
+    fn key(&mut self, device: Device, code: u16, down: bool, out: &mut impl Output) {
+        let n = self.keys.entry((device, code)).or_default();
+        let before = *n;
+        *n = if down { before + 1 } else { before.saturating_sub(1) };
+        if (before == 0) != (*n == 0) { out.emit(device, &[(EV_KEY, code, i32::from(down))]); }
+    }
+
     fn let_go(&mut self, c: Control, out: &mut impl Output) {
         let on_pen = !self.finger && matches!(c, Control::PenNearTip | Control::PenFar);
         match self.held.remove(&c) {
-            Some(Action::Keys(codes)) => for k in codes.iter().rev() {
-                let n = self.keys.entry(*k).or_default();
-                *n = n.saturating_sub(1);
-                if *n == 0 { out.emit(Device::Keyboard, &[(EV_KEY, *k, 0)]); }
-            },
-            Some(Action::Mouse(b)) if !pen_sends(on_pen, b) => out.emit(Device::Mouse, &[(EV_KEY, mouse_code(b), 0)]),
+            Some(Action::Keys(codes)) => for k in codes.iter().rev() { self.key(Device::Keyboard, *k, false, out); },
+            Some(Action::Mouse(b)) if !pen_sends(on_pen, b) => self.key(Device::Mouse, mouse_code(b), false, out),
             _ => {}
         }
     }

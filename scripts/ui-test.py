@@ -62,6 +62,8 @@ with Rig() as rig:
     check("a right click removes it", curve() == [[0.0, 0.0], [1.0, 1.0]])
     rig.click(475, 582); time.sleep(.3)
     check("a ready-made curve", len(curve()) == 3 and curve()[1][1] > .5)
+    rig.click(690, 787); shot("steady-in-krita")      # the slider, while Krita's shortcuts are chosen
+    check("steadiness can differ in one app", settings()["apps"][0].get("smoothing", 0) > .3 and settings()["pen"]["smoothing"] == 0)
 
 with Rig(settings='[hold]\nbutton1 = "f5"\n') as rig:
     rig.scroll(9); shot("hold")
